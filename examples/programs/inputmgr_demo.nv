@@ -1,0 +1,12 @@
+// Std.InputMgr demo: line editor with history, masked input, pickers and a tiny REPL
+let name = Std.InputMgr.prompt("Your name: ", {historyKey: "demo-name"});
+Std.println("Hi " + name + "! (press Up next time to recall earlier names)");
+let secret = Std.InputMgr.promptPassword("Secret: ");
+Std.println("You typed " + secret.length + " characters");
+let colour = Std.InputMgr.list(["red", "green", "blue"], {label: "Pick a colour:"});
+Std.println("You picked " + colour.value);
+let tags = Std.InputMgr.list(["fast", "cheap", "good"], {multi: true, label: "Pick any (Space toggles, Enter confirms):"});
+Std.println(tags.map(t => t.value).join(", "));
+Std.println("Mini calculator — type an expression, 'exit' to quit");
+Std.InputMgr.repl({prompt: "calc> ", historyKey: "demo-calc", highlight: "novac",
+  eval: (line) => Std.Eval ? Std.Eval(line) : line});

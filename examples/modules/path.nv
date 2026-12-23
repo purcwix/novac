@@ -1,0 +1,233 @@
+// path.nv - Path class for Nova
+
+// ── path utilities (begin) ───────────────────────────────────────────────────
+// Pure-Nova path helpers (join / resolve / basename / dirname / extname) that
+// follow std::filesystem semantics. They are private to this module: only
+// `Path` is exported. Differences from std::filesystem: resolve() normalizes
+// "." and ".." lexically and does not follow symlinks.
+
+let pathIsWin = Std.process.platform == "win32";
+let pathSep = pathIsWin ? "\\" : "/";
+
+function pathIsSep(ch) {
+    return ch == "/" or (pathIsWin and ch == "\\");
+}
+
+function pathIsAbs(p) {
+    if p.length > 0 and pathIsSep(p.charAt(0)) { return true; }
+    // drive-qualified (C:\foo)
+    return pathIsWin and p.length > 2 and p.charAt(1) == ":" and pathIsSep(p.charAt(2));
+}
+
+function pathEndsWithSep(p) {
+    return p.length > 0 and pathIsSep(p.charAt(p.length - 1));
+}
+
+// join(a, b, ...): an absolute segment replaces everything before it
+function pathJoin(...segs) {
+    let p = "";
+    for let i = 0; i < segs.length; i++ {
+        let seg = Std.string(segs[i]);
+        if pathIsAbs(seg) {
+            p = seg;
+        } else if p == "" {
+            p = seg;
+        } else {
+            if not pathEndsWithSep(p) { p = p + pathSep; }
+            p = p + seg;
+        }
+    }
+    return p;
+}
+
+// last element; empty when the path ends in a separator (or is empty)
+function pathFilename(p) {
+    let i = p.length - 1;
+    while i >= 0 and not pathIsSep(p.charAt(i)) { i = i - 1; }
+    return p.slice(i + 1);
+}
+
+function pathExtname(p) {
+    let f = pathFilename(p);
+    if f == "." or f == ".." { return ""; }
+    let dot = f.lastIndexOf(".");
+    if dot <= 0 { return ""; } // no dot, or a leading dot (dotfile)
+    return f.slice(dot);
+}
+
+function pathBasename(p, ext) {
+    let f = pathFilename(p);
+    if ext != null and ext != "" and pathExtname(p) == ext {
+        return f.slice(0, f.length - ext.length);
+    }
+    return f;
+}
+
+function pathDirname(p) {
+    if p == "" { return ""; }
+    let lead = 0;
+    while lead < p.length and pathIsSep(p.charAt(lead)) { lead = lead + 1; }
+    let leadStr = p.slice(0, lead); // std::filesystem keeps the original run of leading separators
+    let body = p.slice(lead);
+    if body == "" { return p; } // only separators: "/" -> "/", "//" -> "//"
+
+    // drop trailing separators ("a/b/" has parent "a/b")
+    let end = body.length;
+    while end > 0 and pathIsSep(body.charAt(end - 1)) { end = end - 1; }
+    let trimmed = body.slice(0, end);
+    let result = "";
+    if end < body.length {
+        result = leadStr + trimmed;
+    } else {
+        // find the separator before the last element
+        let i = trimmed.length - 1;
+        while i >= 0 and not pathIsSep(trimmed.charAt(i)) { i = i - 1; }
+        if i < 0 {
+            result = lead > 0 ? pathSep : ""; // only the root is left: "/usr" -> "/", "usr" -> ""
+        } else {
+            // skip the run of separators between the parent and the last element
+            let j = i;
+            while j > 0 and pathIsSep(trimmed.charAt(j - 1)) { j = j - 1; }
+            result = leadStr + trimmed.slice(0, j);
+        }
+    }
+    // a bare drive keeps its root: C: -> C:\
+    if pathIsWin and result.length == 2 and result.charAt(1) == ":" { result = result + pathSep; }
+    return result;
+}
+
+// lexically collapse "." and ".." and repeated separators
+function pathNormalize(p) {
+    let abs = pathIsAbs(p);
+    let parts = [];
+    let cur = "";
+    for let i = 0; i <= p.length; i++ {
+        if i == p.length or pathIsSep(p.charAt(i)) {
+            if cur == ".." {
+                let last = parts.length > 0 ? parts[parts.length - 1] : null;
+                let atDrive = last != null and pathIsWin and last.length == 2 and last.charAt(1) == ":";
+                if last != null and last != ".." and not atDrive {
+                    parts.pop();
+                } else if not abs {
+                    parts.push("..");
+                }
+            } else if cur != "" and cur != "." {
+                parts.push(cur);
+            }
+            cur = "";
+        } else {
+            cur = cur + p.charAt(i);
+        }
+    }
+    let out = parts.join(pathSep);
+    let driveFirst = pathIsWin and parts.length > 0 and parts[0].length == 2 and parts[0].charAt(1) == ":";
+    if abs and not driveFirst { out = pathSep + out; }
+    if driveFirst and parts.length == 1 { out = out + pathSep; }
+    return out == "" ? "." : out;
+}
+
+// resolve(a, b, ...): join onto the current directory, then normalize
+function pathResolve(...segs) {
+    let p = Std.FileSystem.CurrentPath();
+    for let i = 0; i < segs.length; i++ {
+        p = pathJoin(p, segs[i]);
+    }
+    return pathNormalize(p);
+}
+
+let PathUtils = {
+    sep: pathSep,
+    starter: pathIsWin ? "C:" : "/",
+    join: pathJoin,
+    resolve: pathResolve,
+    basename: pathBasename,
+    dirname: pathDirname,
+    extname: pathExtname,
+};
+// ── path utilities (end) ─────────────────────────────────────────────────────
+
+class Path {
+    constructor(str) {
+        // relative input stays relative (resolve() makes it absolute)
+        this.raw = str == null ? "." : Std.string(str);
+
+        // operator / : Path / "segment" or Path / Path
+        Std.Operators.SetOverload(this, "binary", "/", (a, b) => {
+            let bStr = Std.typeof(b) == "object" ? b.raw : Std.string(b);
+            return Path(PathUtils.join(a.raw, bStr));
+        });
+
+        // cast to string
+        Std.Operators.SetOverloadRaw(this, "cast:string", (a) => {
+            return a.raw;
+        });
+    }
+
+    toString() {
+        return this.raw;
+    }
+
+    basename() {
+        return PathUtils.basename(this.raw);
+    }
+
+    dirname() {
+        return Path(PathUtils.dirname(this.raw));
+    }
+
+    ext() {
+        return PathUtils.extname(this.raw);
+    }
+
+    stripExt() {
+        let e = PathUtils.extname(this.raw);
+        if e == "" { return Path(this.raw); }
+        return Path(this.raw.slice(0, this.raw.length - e.length));
+    }
+
+    isAbsolute() {
+        return pathIsAbs(this.raw);
+    }
+
+    parts() {
+        return this.raw.split(PathUtils.sep);
+    }
+
+    exists() {
+        return Std.FileSystem.Exists(this.raw);
+    }
+
+    isFile() {
+        return Std.FileSystem.IsFile(this.raw);
+    }
+
+    isDir() {
+        return Std.FileSystem.IsDirectory(this.raw);
+    }
+
+    join(other) {
+        let otherStr = Std.typeof(other) == "object" ? other.raw : Std.string(other);
+        return Path(PathUtils.join(this.raw, otherStr));
+    }
+
+    withExt(ext) {
+        let stripped = this.stripExt();
+        return Path(stripped.raw + ext);
+    }
+
+    resolve() {
+        return Path(PathUtils.resolve(this.raw));
+    }
+
+    relative(base) {
+        let baseStr = Std.typeof(base) == "object" ? base.raw : Std.string(base);
+        if this.raw.startsWith(baseStr) {
+            let rel = this.raw.slice(baseStr.length);
+            if rel.startsWith(PathUtils.sep) { rel = rel.slice(1); }
+            return Path(rel);
+        }
+        return Path(this.raw);
+    }
+}
+
+export { Path };

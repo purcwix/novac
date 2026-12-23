@@ -1,0 +1,323 @@
+// mail.nv — a small terminal email client (Gmail by default)
+//
+//   novac examples/programs/mail.nv
+//
+// Gmail setup: turn on 2-Step Verification, create an "App password"
+// (https://myaccount.google.com/apppasswords) and enable IMAP in Gmail settings.
+// Credentials are read from the NOVAMAIL_USER / NOVAMAIL_PASS environment
+// variables, else from ~/.novamail.json, else asked on startup.
+//
+// Keys — list:    up/down or j/k move   Enter open   c compose   r reply
+//                 d delete   u toggle read   s star   / search   m mailboxes
+//                 g refresh   n/p next/previous page   q quit
+//        reading: up/down or j/k scroll   r reply   d delete   b/Esc back
+
+const ESC = "\x1b"
+const env = Std.OS.env()
+
+// ── configuration ─────────────────────────────────────────────────────────
+let cfgPath = Std.FileSystem.HomeDir() + "/.novamail.json"
+let saved = {};
+if Std.FileSystem.Exists(cfgPath) {
+  try { saved = Std.JSON.parse(Std.FileSystem.ReadFile(cfgPath)) } catch e { saved = {} }
+}
+function pick(envKey, key, dflt) {
+  if env[envKey] { return env[envKey] }
+  if saved[key] { return saved[key] }
+  return dflt
+}
+let user = pick("NOVAMAIL_USER", "username", "")
+let pass = pick("NOVAMAIL_PASS", "password", "");
+if user == "" { user = Std.Prompt.text("Gmail address") }
+if pass == "" {
+  pass = Std.Prompt.password("App password");
+  if Std.Prompt.confirm("Save credentials to " + cfgPath + "?", false) {
+    Std.FileSystem.WriteFile(cfgPath, Std.JSON.stringify({username: user, password: pass}, 2))
+  }
+}
+let imapCfg = {
+  host: pick("NOVAMAIL_IMAP_HOST", "imapHost", "imap.gmail.com"),
+  port: Std.Number.parseInt(pick("NOVAMAIL_IMAP_PORT", "imapPort", "993")),
+  username: user, password: pass,
+  insecure: pick("NOVAMAIL_INSECURE", "insecure", "") != ""
+}
+let smtpCfg = {
+  host: pick("NOVAMAIL_SMTP_HOST", "smtpHost", "smtp.gmail.com"),
+  port: Std.Number.parseInt(pick("NOVAMAIL_SMTP_PORT", "smtpPort", "465")),
+  username: user, password: pass,
+  insecure: imapCfg.insecure
+}
+smtpCfg.tls = smtpCfg.port != 587;
+
+// ── terminal helpers ──────────────────────────────────────────────────────
+function out(s) { Std.print(s); Std.stdout.flush() }
+function clear() { out(ESC + "[2J" + ESC + "[H") }
+function bold(s) { return ESC + "[1m" + s + ESC + "[0m" }
+function dim(s) { return ESC + "[2m" + s + ESC + "[0m" }
+function inv(s) { return ESC + "[7m" + s + ESC + "[0m" }
+function red(s) { return ESC + "[31m" + s + ESC + "[0m" }
+function green(s) { return ESC + "[32m" + s + ESC + "[0m" }
+function fit(s, w) {
+  s = ("" + s).replace("\n", " ").replace("\r", "");
+  if s.length > w { return s.slice(0, w - 1) + "…" }
+  return s.padEnd(w)
+}
+function cols() { let c = Std.Terminal.Cols(); return c > 20 ? c : 80 }
+function rows() { let r = Std.Terminal.Rows(); return r > 5 ? r : 24 }
+
+function readKey() {
+  let c = Std.Terminal.Getch();
+  if c == 27 {
+    if !Std.Terminal.Kbhit() { return "esc" }
+    let c2 = Std.Terminal.Getch();
+    if c2 == 91 or c2 == 79 {
+      let c3 = Std.Terminal.Getch();
+      if c3 == 65 { return "up" }
+      if c3 == 66 { return "down" }
+      if c3 == 53 or c3 == 54 { Std.Terminal.Getch() }
+      if c3 == 53 { return "pgup" }
+      if c3 == 54 { return "pgdn" }
+    }
+    return "esc"
+  }
+  if c == 224 or c == 0 {
+    let c2 = Std.Terminal.Getch();
+    if c2 == 72 { return "up" }
+    if c2 == 80 { return "down" }
+    return ""
+  }
+  if c == 13 or c == 10 { return "enter" }
+  if c == 127 or c == 8 { return "backspace" }
+  if c == 3 or c == 4 { return "quit" }
+  if c == 32 { return "space" }
+  return Std.String.fromCharCode(c)
+}
+
+// one-line input shown on the bottom row; Esc cancels (returns null)
+function ask(label, initial) {
+  let text = initial
+  while true {
+    out(ESC + "[" + rows() + ";1H" + ESC + "[2K" + bold(label) + text)
+    let k = readKey();
+    if k == "enter" { return text }
+    if k == "esc" or k == "quit" { return null }
+    if k == "backspace" { if text.length > 0 { text = text.slice(0, text.length - 1) } }
+    else if k.length == 1 { text = text + k }
+  }
+}
+
+// ── mail state ────────────────────────────────────────────────────────────
+let imap = Std.Email.IMAP(imapCfg)
+let mailbox = "INBOX"
+let msgs = []
+let sel = 0
+let page = 0
+let status = ""
+let searchTerm = ""
+const PAGE = 50
+
+function pageSize() { return Std.Math.max(5, Std.Math.min(PAGE, rows() - 4)) }
+
+function refresh() {
+  status = dim("loading…")
+  draw()
+  let info = imap.select(mailbox);
+  if searchTerm != "" {
+    msgs = []
+    let uids = imap.search(searchTerm)
+    // fetch headers for the newest matches through the normal list and filter
+    let wanted = {}
+    each u of uids { wanted["" + u] = true }
+    let all = imap.list(300, 0)
+    each m of all { if wanted["" + m.uid] { msgs.push(m) } }
+    status = "search '" + searchTerm + "': " + msgs.length + " result(s)"
+  } else {
+    msgs = imap.list(pageSize(), page * pageSize())
+    status = mailbox + " — " + info.exists + " messages, " + info.unseen + " unread"
+  }
+  if sel >= msgs.length { sel = Std.Math.max(0, msgs.length - 1) }
+}
+
+function draw() {
+  clear()
+  let w = cols()
+  out(inv(fit(" " + user + "  ·  " + mailbox + (page > 0 ? "  ·  page " + (page + 1) : ""), w)) + "\n")
+  let h = rows() - 3
+  let top = 0;
+  if sel >= h { top = sel - h + 1 }
+  let i = top
+  while i < msgs.length and i < top + h {
+    let m = msgs[i]
+    let mark = m.seen ? " " : "●"
+    let star = m.flagged ? "★" : " "
+    let line = mark + star + " " + fit(m.from, 24) + " " + fit(m.subject == "" ? "(no subject)" : m.subject, Std.Math.max(10, w - 62)) + " " + fit(m.date, 30)
+    line = fit(line, w);
+    if i == sel { out(inv(line) + "\n") }
+    else if !m.seen { out(bold(line) + "\n") }
+    else { out(line + "\n") }
+    i++
+  }
+  if msgs.length == 0 { out(dim("  (no messages)\n")) }
+  out(ESC + "[" + rows() + ";1H" + ESC + "[2K" + fit(status, w - 1))
+}
+
+// ── reading a message ─────────────────────────────────────────────────────
+function bodyText(parsed) {
+  let b = parsed.body;
+  if b == null or b.trim() == "" { b = parsed.htmlBody }
+  if b == null { return "" }
+  if parsed.body == null or parsed.body.trim() == "" { b = Std.Email.StripHtml(b) }
+  return b.replace("\r", "")
+}
+
+function wrapLines(text, w) {
+  let res = []
+  each line of text.split("\n") {
+    while line.length > w {
+      res.push(line.slice(0, w))
+      line = line.slice(w)
+    }
+    res.push(line)
+  }
+  return res
+}
+
+function readMessage(m) {
+  status = dim("fetching…")
+  draw()
+  let raw = imap.fetch(m.uid)
+  m.seen = true
+  let p = Std.Email.ParseSMTP(raw)
+  let subject = Std.Email.DecodeWords(p.subject)
+  let sender = Std.Email.DecodeWords(p.from)
+  let w = cols() - 1
+  let lines = []
+  lines.push(bold("From:    ") + sender)
+  lines.push(bold("To:      ") + m.to)
+  lines.push(bold("Date:    ") + m.date)
+  lines.push(bold("Subject: ") + subject)
+  let atts = Std.Email.ExtractAttachments(p);
+  if atts != null and atts.length > 0 {
+    let names = []
+    each a of atts { names.push(a.filename) }
+    lines.push(bold("Attach:  ") + names.join(", "))
+  }
+  lines.push(dim("─".repeat(Std.Math.min(w, 70))))
+  each l of wrapLines(bodyText(p).trim(), w) { lines.push(l) }
+  let top = 0
+  while true {
+    clear()
+    let h = rows() - 2
+    let i = top
+    while i < lines.length and i < top + h { out(lines[i] + "\n"); i++ }
+    out(ESC + "[" + rows() + ";1H" + ESC + "[2K" + inv(fit(" j/k scroll · r reply · d delete · b back  (" + (top + 1) + "/" + lines.length + ")", cols())))
+    let k = readKey();
+    if k == "down" or k == "j" or k == "enter" { if top < lines.length - 1 { top++ } }
+    else if k == "up" or k == "k" { if top > 0 { top-- } }
+    else if k == "space" or k == "pgdn" { top = Std.Math.min(lines.length - 1, top + h - 1) }
+    else if k == "pgup" { top = Std.Math.max(0, top - h + 1) }
+    else if k == "r" { compose({to: p.replyTo != "" ? p.replyTo : p.fromAddr, subject: subject.startsWith("Re:") ? subject : "Re: " + subject, quote: bodyText(p), sender: sender}); return "" }
+    else if k == "d" { return "delete" }
+    else if k == "b" or k == "esc" or k == "q" { return "" }
+    else if k == "quit" { return "quit" }
+  }
+}
+
+// ── composing ─────────────────────────────────────────────────────────────
+function compose(draft) {
+  clear()
+  out(bold("New message") + dim("   (Esc at a prompt cancels)\n\n"))
+  let to = Std.Prompt.text("To", {"default": draft.to ?? ""});
+  if to == null or to.trim() == "" { status = "cancelled"; return null }
+  let subject = Std.Prompt.text("Subject", {"default": draft.subject ?? ""})
+  out(dim("Type the message. Finish with a line containing only a single dot (.)\n"))
+  let body = []
+  while true {
+    let l = Std.Prompt.text(">");
+    if l == null or l == "." { break }
+    body.push(l)
+  }
+  let text = body.join("\n");
+  if draft.quote != null and draft.quote != "" {
+    let q = []
+    each l of draft.quote.split("\n") { q.push("> " + l) }
+    text = text + "\n\nOn the original message, " + draft.sender + " wrote:\n" + q.join("\n")
+  }
+  if !Std.Prompt.confirm("Send to " + to + "?", true) { status = "discarded"; return null }
+  out(dim("sending…\n"))
+  let r = Std.Email.SendSecure(smtpCfg, {"from": user, to: to.split(",").map(s => s.trim()), subject: subject, body: text})
+  status = r.ok ? green("sent to " + to) : red("send failed: " + r.response)
+}
+
+// ── mailbox chooser ───────────────────────────────────────────────────────
+function chooseMailbox() {
+  let boxes = imap.mailboxes()
+  let i = 0
+  while true {
+    clear()
+    out(inv(fit(" Mailboxes — Enter select, Esc cancel", cols())) + "\n")
+    let n = 0
+    each b of boxes { out((n == i ? inv(fit(" " + b, cols())) : " " + b) + "\n"); n++ }
+    let k = readKey();
+    if k == "down" or k == "j" { if i < boxes.length - 1 { i++ } }
+    else if k == "up" or k == "k" { if i > 0 { i-- } }
+    else if k == "enter" { mailbox = boxes[i]; page = 0; sel = 0; searchTerm = ""; return null }
+    else if k == "esc" or k == "q" or k == "quit" { return null }
+  }
+}
+
+// ── main loop ─────────────────────────────────────────────────────────────
+function main() {
+  try { refresh() } catch e {
+    clear()
+    out(red("Could not load mail: ") + e + "\n")
+    Std.process.exit(1)
+  }
+  while true {
+    draw()
+    let k = readKey()
+    let m = msgs.length > 0 ? msgs[sel] : null
+    try {
+      if k == "quit" or k == "q" { break }
+      else if k == "down" or k == "j" { if sel < msgs.length - 1 { sel++ } }
+      else if k == "up" or k == "k" { if sel > 0 { sel-- } }
+      else if k == "enter" and m != null {
+        let r = readMessage(m);
+        if r == "quit" { break }
+        if r == "delete" { imap.delete(m.uid); refresh() }
+      }
+      else if k == "c" { compose({}) }
+      else if k == "r" and m != null {
+        let raw = imap.fetch(m.uid, true)
+        let p = Std.Email.ParseSMTP(raw)
+        let subject = Std.Email.DecodeWords(p.subject)
+        compose({to: p.replyTo != "" ? p.replyTo : p.fromAddr, subject: subject.startsWith("Re:") ? subject : "Re: " + subject, quote: bodyText(p), sender: m.from})
+      }
+      else if k == "d" and m != null {
+        if Std.Prompt.confirm("Delete '" + m.subject + "'?", false) { imap.delete(m.uid); refresh() }
+      }
+      else if k == "u" and m != null {
+        if m.seen { imap.markUnread(m.uid) } else { imap.markRead(m.uid) }
+        m.seen = !m.seen
+      }
+      else if k == "s" and m != null {
+        if m.flagged { imap.unstar(m.uid) } else { imap.star(m.uid) }
+        m.flagged = !m.flagged
+      }
+      else if k == "/" {
+        let q = ask("search: ", "");
+        if q != null { searchTerm = q; page = 0; sel = 0; refresh() }
+      }
+      else if k == "m" { chooseMailbox(); refresh() }
+      else if k == "g" { refresh() }
+      else if k == "n" { page++; sel = 0; refresh() }
+      else if k == "p" { if page > 0 { page--; sel = 0; refresh() } }
+      else if k == "esc" { if searchTerm != "" { searchTerm = ""; sel = 0; refresh() } }
+    } catch e {
+      status = red("error: " + e)
+    }
+  }
+  try { imap.close() } catch e { }
+  clear()
+}
+main()

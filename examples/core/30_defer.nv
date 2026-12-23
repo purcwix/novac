@@ -1,0 +1,18 @@
+function work() {
+  defer Std.println("cleanup 1");
+  defer { Std.println("cleanup 2"); }
+  Std.println("working");
+  return 42;
+}
+Std.println(work());
+function boom() {
+  defer Std.println("cleaned up after error");
+  throw "oops";
+}
+try { boom(); } catch e { Std.println("caught", e); }
+function early(x) { defer Std.println("early exit cleanup"); if x { return "early"; } return "late"; }
+Std.println(early(true), early(false));
+let defer = 5; Std.println(defer + 1);
+defer Std.println("script end 1");
+defer Std.println("script end 2");
+Std.println("main done");

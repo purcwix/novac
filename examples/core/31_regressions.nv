@@ -1,0 +1,31 @@
+// Regression checks for bugs fixed in the "silent failures" pass. Prints OK lines; throws on mismatch.
+function check(name, got, want) {
+  if got != want { throw "FAIL " + name + ": got " + got + ", want " + want; }
+  Std.println("ok  " + name);
+}
+let a = 5
+if a > 3 { check("newline-if", 1, 1); } else { throw "else taken"; }
+let o = {z: 1, a: 2, m: 3};
+check("object order", Std.Object.keys(o).join(","), "z,a,m");
+check("json", Std.JSON.stringify({k: "v", n: [1, null]}), '{"k":"v","n":[1,null]}');
+check("number print", "" + (0.1 + 0.2), "0.30000000000000004");
+check("big number", "" + 123456789012345678, "123456789012345680");
+check("bigint", "" + (2n ** 100n), "1267650600228229401496703205376");
+check("regex replace", "a1b2".replace(/\d/g, "#"), "a#b#");
+check("regex split", "a1b2c".split(/\d/).join("|"), "a|b|c");
+check("spread string", [..."héy"].length, 3);
+check("reduce no init", [1, 2, 3, 4].reduce((s, x) => s + x), 10);
+check("arrow default", ((x, y = 5) => x + y)(1), 6);
+check("arrow rest", ((...r) => r.length)(1, 2, 3), 3);
+check("arrow destructure", (([p, q]) => p * q)([3, 4]), 12);
+class Animal { name: ""
+  constructor(n) { this.name = n; } }
+class Dog extends Animal { constructor(n) { Super(n); } }
+check("instanceof", Dog("r") instanceof Animal, true);
+check("new", (new Animal("x")).name, "x");
+check("parseInt radix", Std.Number.parseInt("101", 2), 5);
+check("toFixed tie", (2.5).toFixed(0), "3");
+let fs = [];
+for let i = 0; i < 3; i++ { fs.push(() => i); }
+check("loop closure", fs.map(f => f()).join(","), "0,1,2");
+check("undefined name", typeof notDefinedAnywhere, "undefined");
