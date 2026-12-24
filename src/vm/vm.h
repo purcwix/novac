@@ -207,6 +207,7 @@ namespace novac
         Val _evalAwait(const Node *n, std::shared_ptr<Scope> s);
         Val _evalPerform(const Node *n, std::shared_ptr<Scope> s);
         Val _buildSuperProxy(Val superClassVal, Val thisVal);
+        Val pendingSuperFrom; // set by Super proxies: the class whose method is about to run (its parent is the next Super)
         Val _evalDVar(const Node *n, std::shared_ptr<Scope> s);
         Val _evalHttpRequest(const Node *n, std::shared_ptr<Scope> s);
         Val _evalFetch(const Node *n, std::shared_ptr<Scope> s);

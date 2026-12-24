@@ -602,6 +602,7 @@ Usage:
   novac config get [key]            Print config (or one key)
   novac config set <key> <value>    Set a config key
   novac config init                 Create novapkg.json
+  novac gen <n> [--seed S] [--run] [-o f]  Generate a random valid program with n statements
   novac init PATH [--remove]        Add (or remove) novac to your PATH (Windows/macOS/Linux)
 
 Package management (nv+):
@@ -623,4 +624,38 @@ Options:
 )";
 }
 
+} // namespace novac::cli
+// ── novac gen <n> [--seed S] [--run] [-o file] ──────────────────────────────
+#include "../stdx/codegen.h"
+#include <random>
+namespace novac::cli {
+int cmdGen(const std::vector<std::string>& args) {
+    long n = 0; bool haveN = false, run = false, haveSeed = false;
+    unsigned long long seed = 0; std::string out;
+    for (size_t i = 0; i < args.size(); i++) {
+        const std::string& a = args[i];
+        if (a == "--run" || a == "-r") run = true;
+        else if ((a == "--seed" || a == "-s") && i + 1 < args.size()) { seed = std::strtoull(args[++i].c_str(), nullptr, 10); haveSeed = true; }
+        else if (a.rfind("--seed=", 0) == 0) { seed = std::strtoull(a.c_str() + 7, nullptr, 10); haveSeed = true; }
+        else if ((a == "-o" || a == "--out") && i + 1 < args.size()) out = args[++i];
+        else if (!a.empty() && a[0] != '-' && !haveN) { n = std::atol(a.c_str()); haveN = true; }
+        else { std::cerr << red("Unknown option: " + a) << "\n"; return 1; }
+    }
+    if (!haveN || n < 1 || n > 100000) {
+        std::cerr << red("Usage: novac gen <statements 1..100000> [--seed N] [--run] [-o file]") << "\n";
+        return 1;
+    }
+    if (!haveSeed) seed = std::random_device{}() % 1000000;
+    std::string src = novac::generateRandomProgram((int)n, seed);
+    if (!out.empty()) {
+        std::ofstream f(out, std::ios::binary);
+        if (!f) { std::cerr << red("Cannot write " + out) << "\n"; return 1; }
+        f << src;
+        std::cerr << green("wrote " + out) << " (" << n << " statements, seed " << seed << ")\n";
+    } else if (!run) {
+        std::cout << src;
+    }
+    if (run) return runSource(src, "<generated>", CliArgs{});
+    return 0;
+}
 } // namespace novac::cli

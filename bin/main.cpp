@@ -173,6 +173,9 @@ int main(int argc, char *argv[])
         return cmdRun(file, cli.positional, cli);
     }
 
+    if (sub == "gen" || sub == "random")
+        return cmdGen(rest);
+
     if (sub == "repl")
         return cmdRepl();
 

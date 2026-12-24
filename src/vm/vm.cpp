@@ -2561,9 +2561,12 @@ namespace novac
             auto method = v;
             auto inst = thisVal;
             superObj->obj->set(k, NovaValue::makeNative(
-                                      [exe, method, inst](ValVec args, std::shared_ptr<Scope> cs) -> Val
+                                      [exe, method, inst, superClassVal](ValVec args, std::shared_ptr<Scope> cs) -> Val
                                       {
-                                          return exe->callFunction(method, args, cs, inst);
+                                          exe->pendingSuperFrom = superClassVal;
+                                          Val r = exe->callFunction(method, args, cs, inst);
+                                          exe->pendingSuperFrom = Val();
+                                          return r;
                                       },
                                       k));
         }
@@ -2575,9 +2578,12 @@ namespace novac
             auto superCtor = ctorIt->second;
             auto inst = thisVal;
             Val ctorFn = NovaValue::makeNative(
-                [exe, superCtor, inst](ValVec args, std::shared_ptr<Scope> cs) -> Val
+                [exe, superCtor, inst, superClassVal](ValVec args, std::shared_ptr<Scope> cs) -> Val
                 {
-                    return exe->callFunction(superCtor, args, cs, inst);
+                    exe->pendingSuperFrom = superClassVal;
+                    Val r = exe->callFunction(superCtor, args, cs, inst);
+                    exe->pendingSuperFrom = Val();
+                    return r;
                 },
                 "Super");
 
@@ -5861,11 +5867,15 @@ namespace novac
         instance->obj->set("__class__", nova_str(cls.name));
 
         // inherit from super first
-        if (cls.superClass && cls.superClass.isClass())
         {
-            for (auto &[k, v] : cls.superClass->cls->methods)
-                if (k != "constructor")
-                    instance->obj->set(k, v);
+            // whole ancestor chain, furthest ancestor first so nearer classes override
+            std::vector<Val> chain;
+            for (Val sc = cls.superClass; sc && sc.isClass() && chain.size() < 256; sc = sc->cls->superClass)
+                chain.push_back(sc);
+            for (auto it = chain.rbegin(); it != chain.rend(); ++it)
+                for (auto &[k, v] : (*it)->cls->methods)
+                    if (k != "constructor")
+                        instance->obj->set(k, v);
         }
 
         // copy instance methods onto instance
@@ -6172,9 +6182,18 @@ namespace novac
         if (node->defer_fn && node->deferStmt) // function-level `defer` modifier: runs when the function exits
             funcScope->deferred.push_back({node->deferStmt.get(), funcScope});
 
+        Val superFrom = pendingSuperFrom; // consumed by this call only
+        pendingSuperFrom = Val();
         if (thisVal)
             funcScope->setOwn("this", thisVal); // ← bind this
-        if (thisVal && thisVal.isObject())
+        if (superFrom && superFrom.isClass())
+        {
+            // called through Super: this method belongs to superFrom, so its own Super is superFrom's parent
+            Val up = superFrom->cls->superClass;
+            if (up && up.isClass())
+                funcScope->setOwn("Super", _buildSuperProxy(up, thisVal));
+        }
+        else if (thisVal && thisVal.isObject())
         {
             Val clsNameVal = thisVal->obj->get("__class__");
             if (clsNameVal && clsNameVal.isString())

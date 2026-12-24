@@ -95,6 +95,7 @@ namespace novac
     void regMail(StdCtx &);
     void regInputMgr(StdCtx &);
     void regNumerical(StdCtx &);
+    void regCodegen(StdCtx &);
     void regCollections(StdCtx &);
     void regDev(StdCtx &);
     void regMisc(StdCtx &);

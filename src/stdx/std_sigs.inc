@@ -983,6 +983,7 @@
 {"Std.Proxy.new#set", "set(key, value)"},
 {"Std.Random.binomial", "binomial(n = 1, p = 0.5)"},
 {"Std.Random.bool", "bool(p = 0.5)"},
+{"Std.Random.code", "code(statements, options = {seed})"},
 {"Std.Random.cauchy", "cauchy(location = 0, scale = 1)"},
 {"Std.Random.chiSquared", "chiSquared(n = 1)"},
 {"Std.Random.choice", "choice(array)"},

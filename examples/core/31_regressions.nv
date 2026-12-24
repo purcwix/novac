@@ -29,3 +29,13 @@ let fs = [];
 for let i = 0; i < 3; i++ { fs.push(() => i); }
 check("loop closure", fs.map(f => f()).join(","), "0,1,2");
 check("undefined name", typeof notDefinedAnywhere, "undefined");
+
+// three-level inheritance: Super chains and grandparent methods
+class RegA { total: 0
+  constructor(s) { this.total = s; }
+  get() { return this.total; }
+  hi() { return "A"; } }
+class RegB extends RegA { constructor(s) { Super(s); }  hi() { return "B>" + Super.hi(); } }
+class RegC extends RegB { constructor(s) { Super(s + 1); } hi() { return "C>" + Super.hi(); } }
+let regc = RegC(5);
+if regc.get() != 6 || regc.hi() != "C>B>A" { Std.println("REG FAIL: 3-level inheritance"); }

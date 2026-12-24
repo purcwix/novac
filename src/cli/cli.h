@@ -32,6 +32,7 @@ int cmdNew     (const std::string& project, bool printCd);
 int cmdNewKit  (const std::string& dirname);
 int cmdConfig  (const std::string& action, const std::string& key, const std::vector<std::string>& value);
 int cmdInitPath(bool remove = false);
+int cmdGen     (const std::vector<std::string>& args);
 void printHelp   ();
 void printVersion();
 
