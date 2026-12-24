@@ -9,4 +9,4 @@ let tags = Std.InputMgr.list(["fast", "cheap", "good"], {multi: true, label: "Pi
 Std.println(tags.map(t => t.value).join(", "));
 Std.println("Mini calculator — type an expression, 'exit' to quit");
 Std.InputMgr.repl({prompt: "calc> ", historyKey: "demo-calc", highlight: "novac",
-  eval: (line) => Std.Eval ? Std.Eval(line) : line});
+  eval: (line) => Std.eval(line)});

@@ -31,7 +31,7 @@ int cmdWatch   (const std::string& file, const std::vector<std::string>& args);
 int cmdNew     (const std::string& project, bool printCd);
 int cmdNewKit  (const std::string& dirname);
 int cmdConfig  (const std::string& action, const std::string& key, const std::vector<std::string>& value);
-int cmdInitPath();
+int cmdInitPath(bool remove = false);
 void printHelp   ();
 void printVersion();
 

@@ -767,6 +767,44 @@ namespace novac
         {
             n->name = consume(TT::IDENTIFIER, "Expected variable name").value;
 
+            // equation form:  let x for 2*x + 1 = 7   ->   let x = Std.Numerical.Solve((x) => 2*x + 1 - (7), "x")
+            if (!isConst && check(TT::KEYWORD, "for"))
+            {
+                advance();
+                int el = peek().line, ec = peek().column;
+                NodePtr lhs = expression();
+                consume(TT::OPERATOR, "=", "Expected = in equation (let x for <left> = <right>)");
+                NodePtr rhs = expression();
+                auto diff = makeNode(Node::Kind::Binary, el, ec);
+                diff->op = "-";
+                diff->left = std::move(lhs);
+                diff->right = std::move(rhs);
+                auto fn = makeNode(Node::Kind::ArrowFunc, el, ec);
+                fn->names = {n->name};
+                auto ret = makeNode(Node::Kind::Return, el, ec);
+                ret->value = std::move(diff);
+                ret->terminate = true;
+                fn->body.push_back(std::move(ret));
+                auto stdRef = makeNode(Node::Kind::Ref, el, ec);
+                stdRef->name = "Std";
+                auto numP = makeNode(Node::Kind::Prop, el, ec);
+                numP->left = std::move(stdRef);
+                numP->name = "Numerical";
+                auto solveP = makeNode(Node::Kind::Prop, el, ec);
+                solveP->left = std::move(numP);
+                solveP->name = "Solve";
+                auto call = makeNode(Node::Kind::Call, el, ec);
+                call->callee = std::move(solveP);
+                call->callArgs.push_back(std::move(fn));
+                auto nameStr = makeNode(Node::Kind::Value, el, ec);
+                nameStr->strval = n->name;
+                nameStr->valueKind = Node::ValueKind::String;
+                call->callArgs.push_back(std::move(nameStr));
+                n->value = std::move(call);
+                match(TT::PUNCTUATION, ";");
+                return n;
+            }
+
             // smart modifiers
             auto mods = std::make_shared<VarModifiers>();
             bool hasMods = false;

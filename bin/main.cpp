@@ -266,6 +266,11 @@ int main(int argc, char *argv[])
         return cmdConfig(action, key, value);
     }
 
+    if (sub == "path" || sub == "install")
+    {
+        return cmdInitPath(!rest.empty() && (rest[0] == "--remove" || rest[0] == "remove"));
+    }
+
     if (sub == "init")
     {
         if (rest.empty())
@@ -274,7 +279,7 @@ int main(int argc, char *argv[])
             return 1;
         }
         if (rest[0] == "PATH" || rest[0] == "path")
-            return cmdInitPath();
+            return cmdInitPath(rest.size() > 1 && (rest[1] == "--remove" || rest[1] == "remove" || rest[1] == "--uninstall"));
         std::cerr << red("Unknown init option: " + rest[0] + ". Use 'PATH'.") << "\n";
         return 1;
     }

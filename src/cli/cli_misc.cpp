@@ -9,6 +9,9 @@
 #include <cmath>
 #include <cstdio>
 #include <vector>
+#if defined(__APPLE__)
+#  include <mach-o/dyld.h>
+#endif
 
 #if defined(_WIN32)
 #  include <windows.h>
@@ -412,76 +415,160 @@ int cmdConfig(const std::string& action, const std::string& key, const std::vect
 //  novac init PATH
 // ════════════════════════════════════════════════════════════════════════════
 
-int cmdInitPath() {
-    fs::path binPath = fs::current_path();
+static fs::path selfExeDir() {
 #if defined(_WIN32)
-    {
-        char buf[MAX_PATH];
-        if (GetModuleFileNameA(NULL, buf, MAX_PATH))
-            binPath = fs::path(buf).parent_path();
+    char buf[MAX_PATH];
+    if (GetModuleFileNameA(NULL, buf, MAX_PATH))
+        return fs::path(buf).parent_path();
+#elif defined(__APPLE__)
+    char buf[4096];
+    uint32_t sz = sizeof(buf);
+    if (_NSGetExecutablePath(buf, &sz) == 0) {
+        std::error_code ec;
+        fs::path p = fs::canonical(buf, ec);
+        return (ec ? fs::path(buf) : p).parent_path();
     }
 #else
-    {
-        char buf[4096];
-        ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf)-1);
-        if (len > 0) { buf[len] = 0; binPath = fs::path(buf).parent_path(); }
-    }
+    char buf[4096];
+    ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (len > 0) { buf[len] = 0; return fs::path(buf).parent_path(); }
 #endif
+    return fs::current_path();
+}
 
-    std::cout << blue("Adding " + binPath.string() + " to PATH...") << "\n";
+static bool dirOnPathEnv(const fs::path& dir) {
+    const char* e = std::getenv("PATH");
+    if (!e) return false;
+    std::string path = e;
+#if defined(_WIN32)
+    const char sep = ';';
+#else
+    const char sep = ':';
+#endif
+    std::error_code ec;
+    fs::path want = fs::weakly_canonical(dir, ec);
+    size_t start = 0;
+    while (start <= path.size()) {
+        size_t end = path.find(sep, start);
+        if (end == std::string::npos) end = path.size();
+        std::string part = path.substr(start, end - start);
+        if (!part.empty()) {
+            std::error_code ec2;
+            fs::path c = fs::weakly_canonical(part, ec2);
+            if (c == want) return true;
+        }
+        start = end + 1;
+    }
+    return false;
+}
+
+int cmdInitPath(bool remove) {
+    fs::path binPath = selfExeDir();
+    const std::string dir = binPath.string();
 
 #if defined(_WIN32)
-    std::string escaped = binPath.string();
     std::string psPath;
-    for (char c : escaped) {
-        if (c == '\\') psPath += "\\\\";
-        else if (c == '\'') psPath += "''";
+    for (char c : dir) {
+        if (c == '\'') psPath += "''";
         else psPath += c;
     }
-
     std::ostringstream ps;
     ps << "$regPath = 'HKCU:\\Environment'; "
        << "$current = (Get-ItemProperty -Path $regPath -Name PATH -ErrorAction SilentlyContinue).PATH; "
        << "if (-not $current) { $current = '' }; "
        << "$add = '" << psPath << "'; "
-       << "$parts = $current -split ';' | Where-Object { $_ -ne '' }; "
-       << "if ($parts -contains $add) { "
-       << "  Write-Host 'Already in PATH -- nothing changed.' "
-       << "} else { "
-       << "  $newPath = ($parts + $add) -join ';'; "
-       << "  [Environment]::SetEnvironmentVariable('PATH', $newPath, 'User'); "
-       << "  Write-Host 'PATH updated successfully.' "
-       << "}";
-
+       << "$parts = @($current -split ';' | Where-Object { $_ -ne '' }); "
+       << "$has = $false; foreach ($p in $parts) { if ($p.TrimEnd('\\') -ieq $add.TrimEnd('\\')) { $has = $true } }; ";
+    if (remove) {
+        ps << "if (-not $has) { Write-Host 'Not in PATH -- nothing changed.' } else { "
+           << "  $newPath = (@($parts | Where-Object { $_.TrimEnd('\\') -ine $add.TrimEnd('\\') })) -join ';'; "
+           << "  [Environment]::SetEnvironmentVariable('PATH', $newPath, 'User'); Write-Host 'Removed from PATH.' }";
+    } else {
+        ps << "if ($has) { Write-Host 'Already in PATH -- nothing changed.' } else { "
+           << "  $newPath = ($parts + $add) -join ';'; "
+           << "  [Environment]::SetEnvironmentVariable('PATH', $newPath, 'User'); Write-Host 'PATH updated successfully.' }";
+    }
+    std::cout << blue((remove ? "Removing " : "Adding ") + dir + (remove ? " from PATH..." : " to PATH...")) << "\n";
     std::string cmd = "powershell -NoProfile -Command \"" + ps.str() + "\"";
-    int rc = std::system(cmd.c_str());
-    if (rc != 0) {
+    if (std::system(cmd.c_str()) != 0) {
         std::cerr << red("Failed to update PATH via PowerShell.") << "\n";
         return 1;
     }
-    std::cout << green("Done. Open a NEW terminal for the PATH change to take effect.") << "\n";
-    std::cout << yellow("To apply in the current session run:") << "\n";
-    std::cout << "  $env:PATH += ';" << binPath.string() << "'\n";
+    if (!remove) {
+        std::cout << green("Done. Open a NEW terminal for the PATH change to take effect.") << "\n";
+        std::cout << yellow("To apply in the current PowerShell session run:") << "\n";
+        std::cout << "  $env:PATH += ';" << dir << "'\n";
+    }
+    return 0;
 #else
     std::string home;
     if (const char* h = std::getenv("HOME")) home = h;
-    fs::path shellRc;
+    if (home.empty()) { std::cerr << red("HOME is not set.") << "\n"; return 1; }
+
+    if (!remove && dirOnPathEnv(binPath)) {
+        std::cout << green(dir + " is already on your PATH -- nothing to do.") << "\n";
+        return 0;
+    }
+
+    std::string shell = std::getenv("SHELL") ? std::getenv("SHELL") : "";
+    fs::path rc;
+    bool fish = false;
+    if (shell.find("zsh") != std::string::npos)
+        rc = fs::path(home) / ".zshrc";
+    else if (shell.find("fish") != std::string::npos) {
+        rc = fs::path(home) / ".config" / "fish" / "config.fish";
+        fish = true;
+    } else {
 #if defined(__APPLE__)
-    shellRc = fs::path(home) / ".zshrc";
+        rc = fs::path(home) / ".bash_profile";
 #else
-    shellRc = fs::path(home) / ".bashrc";
+        rc = fs::path(home) / ".bashrc";
 #endif
-    std::string exportCmd = "export PATH=\"$PATH:" + binPath.string() + "\"";
-    std::ofstream f(shellRc, std::ios::app);
+    }
+    const std::string marker = "# added by novac";
+    std::string line = fish ? "fish_add_path \"" + dir + "\" " + marker
+                            : "export PATH=\"$PATH:" + dir + "\" " + marker;
+
+    std::string content;
+    {
+        std::ifstream in(rc);
+        if (in) { std::ostringstream ss; ss << in.rdbuf(); content = ss.str(); }
+    }
+
+    if (remove) {
+        std::istringstream in(content);
+        std::string out, l;
+        bool removed = false;
+        while (std::getline(in, l)) {
+            if (l.find(marker) != std::string::npos && l.find(dir) != std::string::npos) { removed = true; continue; }
+            out += l + "\n";
+        }
+        if (!removed) { std::cout << yellow("No novac PATH entry found in " + rc.string() + ".") << "\n"; return 0; }
+        std::ofstream o(rc, std::ios::trunc);
+        o << out;
+        std::cout << green("Removed from " + rc.string() + ". Restart your shell.") << "\n";
+        return 0;
+    }
+
+    if (content.find(dir) != std::string::npos && content.find(marker) != std::string::npos) {
+        std::cout << green(dir + " is already configured in " + rc.string() + " -- nothing to do.") << "\n";
+        std::cout << "Open a new terminal (or run: source " << rc.string() << ")\n";
+        return 0;
+    }
+    std::error_code ec;
+    fs::create_directories(rc.parent_path(), ec);
+    std::ofstream f(rc, std::ios::app);
     if (!f.is_open()) {
-        std::cerr << red("Failed to write to " + shellRc.string()) << "\n";
+        std::cerr << red("Failed to write to " + rc.string()) << "\n";
+        std::cerr << "Add this line yourself:\n  " << line << "\n";
         return 1;
     }
-    f << exportCmd << "\n";
-    std::cout << green("Added to " + shellRc.string() + ". Run 'source "
-              + shellRc.string() + "' or restart your shell.") << "\n";
-#endif
+    if (!content.empty() && content.back() != '\n') f << "\n";
+    f << line << "\n";
+    std::cout << green("Added " + dir + " to " + rc.string() + ".") << "\n";
+    std::cout << "Open a new terminal, or run:  source " << rc.string() << "\n";
     return 0;
+#endif
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -515,7 +602,7 @@ Usage:
   novac config get [key]            Print config (or one key)
   novac config set <key> <value>    Set a config key
   novac config init                 Create novapkg.json
-  novac init PATH                   Add novac to your PATH
+  novac init PATH [--remove]        Add (or remove) novac to your PATH (Windows/macOS/Linux)
 
 Package management (nv+):
   nv+ install <pkg>                 Install a package

@@ -4736,6 +4736,13 @@ namespace novac
             if (it != left->overloads->end())
                 return callFunction(it->second, {left, right}, s);
         }
+        // reflected overload: `2 * value` where only the right operand defines the operator
+        if (right && right->overloads)
+        {
+            auto it = right->overloads->find("rbinary:" + op);
+            if (it != right->overloads->end())
+                return callFunction(it->second, {left, right}, s);
+        }
 
         return _novaBinaryOp(op, left, right, n);
     }

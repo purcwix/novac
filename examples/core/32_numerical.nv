@@ -1,0 +1,56 @@
+// Std.Numerical: exact values, equation solving, ranges, groups, matrices
+const N = Std.Numerical
+let fails = 0
+function check(name, got, want) {
+  if (got == want) { Std.println("ok   " + name) }
+  else { fails++; Std.println("FAIL " + name + ": got " + got + ", want " + want) }
+}
+
+let x for 2*x = 18
+check("linear", x == 9, true)
+let y for 3*y+(y*y-10) = 120
+check("quadratic min", y.min == -13, true)
+check("quadratic max", y.max == 10, true)
+check("set string", "" + y, "{-13, 10}")
+check("range", "" + y.toRange(), "[-13, 10]")
+
+let third = N.Value(1/3)
+check("1/3 exact", "" + third, "1/3")
+check("sqrt", N.Stringify(third.sqrt()), "√(1/3)")
+check("sqrt ascii", N.Stringify(third.sqrt(), "ascii"), "sqrt(1/3)")
+check("single Value taints expr", "" + (2 * third + N.pi), "2/3 + π")
+check("pi mul", "" + (2 * N.pi * third), "2π/3")
+check("sqrt simplify", "" + N.Value(12).sqrt(), "2√3")
+check("sin(pi/6)", "" + N.sin(N.pi / 6), "1/2")
+check("(1+i)^2", "" + N.Parse("(1+i)^2").expand(), "2i")
+check("big exact", "" + (N.Value(2) ** 100), "1267650600228229401496703205376")
+check("0.1+0.2", N.Value(0.1) + N.Value(0.2) == 0.3, true)
+
+check("GroupOf D", N.GroupOf(10.82) == N.Groups.D, true)
+check("GroupOf N", N.GroupOf(3) == N.Groups.N, true)
+check("GroupOf Z", N.GroupOf(-3) == N.Groups.Z, true)
+check("GroupOf Q", N.GroupOf(1/3) == N.Groups.Q, true)
+check("GroupOf R", N.GroupOf(N.pi) == N.Groups.R, true)
+check("GroupOf C", N.GroupOf(N.Parse("1+2i")) == N.Groups.C, true)
+
+let r = N.Range([0, N.InfRange])
+check("inf range", "" + r, "[0, ∞)")
+check("contains", r.contains(5), true)
+check("not contains", r.contains(-1), false)
+
+check("cubic roots", "" + N.Solve("x^3 - 6x^2 + 11x - 6 = 0"), "{1, 2, 3}")
+check("complex roots", "" + N.Solve("x^2 + 1 = 0"), "{-i, i}")
+check("radical roots", "" + N.Solve("x^2 = 2"), "{-√2, √2}")
+check("system", N.SolveSystem(["2x+y=5", "x-y=1"]).x == 2, true)
+check("derivative", "" + N.Parse("x^3").derivative("x"), "3x²")
+check("integral", "" + N.Parse("x^2").integrate("x", 0, 3), "9")
+check("bytes", N.Bytes(third.sqrt(), "ascii").length, 9)
+check("bytecode roundtrip", "" + N.Decode(N.Encode(third.sqrt())), "√(1/3)")
+
+let m = N.Matrix([[1, 2], [3, 4]])
+check("det", m.det() == -2, true)
+check("inverse", "" + m.inverse().get(0, 0), "-2")
+check("primes", N.IsPrime(97), true)
+check("factorial", "" + N.Factorial(20), "2432902008176640000")
+check("decimal repeating", N.Decimal(1/7, 12), "0.(142857)")
+Std.println(fails == 0 ? "numerical: all ok" : "numerical: " + fails + " failed")

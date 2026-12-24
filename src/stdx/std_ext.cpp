@@ -206,6 +206,7 @@ namespace novac
         regOS(c);
         regMail(c);
         regInputMgr(c);
+        regNumerical(c);
         regCollections(c);
         regDev(c);
         regMisc(c);

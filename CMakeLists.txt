@@ -96,6 +96,8 @@ set(NOVAC_SOURCES
     src/stdx/std_os.cpp
     src/stdx/std_mail.cpp
     src/stdx/std_inputmgr.cpp
+    src/stdx/std_numerical.cpp
+    src/stdx/std_numerical_math.cpp
     src/stdx/std_sig.cpp
     src/stdx/std_collections.cpp
     src/stdx/std_methods.cpp
