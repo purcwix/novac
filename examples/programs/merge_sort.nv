@@ -1,0 +1,16 @@
+// Merge sort
+function merge(l, r) {
+  let out = []; let i = 0; let j = 0;
+  while i < l.length && j < r.length {
+    if l[i] <= r[j] { out.push(l[i]); i++; } else { out.push(r[j]); j++; }
+  }
+  while i < l.length { out.push(l[i]); i++; }
+  while j < r.length { out.push(r[j]); j++; }
+  return out;
+}
+function msort(a) {
+  if a.length <= 1 { return a; }
+  let mid = Std.Math.floor(a.length / 2);
+  return merge(msort(a.slice(0, mid)), msort(a.slice(mid)));
+}
+Std.println(msort([38, 27, 43, 3, 9, 82, 10]));

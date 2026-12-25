@@ -1,0 +1,9 @@
+// Encodings: base64, base32, hex, url, html
+let s = "Hello, Novac! <&>";
+Std.println("base64:", Std.Encoding.base64Encode(s));
+Std.println("base32:", Std.Encoding.base32Encode(s));
+Std.println("hex   :", Std.Encoding.hexEncode(s));
+Std.println("url   :", Std.Encoding.urlEncode(s));
+Std.println("html  :", Std.Encoding.htmlEscape(s));
+Std.println("decode:", Std.Encoding.base64Decode(Std.Encoding.base64Encode(s)));
+Std.println("utf8 bytes:", Std.Encoding.utf8Encode("héllo").length);

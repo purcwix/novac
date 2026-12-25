@@ -1,0 +1,22 @@
+// Fibonacci three ways: recursive, iterative, memoized
+function fibRec(n) { return n < 2 ? n : fibRec(n - 1) + fibRec(n - 2); }
+function fibIter(n) {
+  let a = 0; let b = 1;
+  repeat n { let t = a + b; a = b; b = t; }
+  return a;
+}
+let memo = {};
+function fibMemo(n) {
+  if n < 2 { return n; }
+  let k = "" + n;
+  if k in memo { return memo[k]; }
+  let v = fibMemo(n - 1) + fibMemo(n - 2);
+  memo[k] = v;
+  return v;
+}
+Std.println("rec(20) =", fibRec(20));
+Std.println("iter(50) =", fibIter(50));
+Std.println("memo(70) =", fibMemo(70));
+let seq = [];
+for let i = 0; i < 15; i++ { seq.push(fibIter(i)); }
+Std.println(seq.join(", "));

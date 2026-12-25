@@ -1,0 +1,17 @@
+// Graph traversal: BFS and DFS
+let graph = { A: ["B", "C"], B: ["D", "E"], C: ["F"], D: [], E: ["F"], F: [] };
+function bfs(start) {
+  let seen = { [start]: true }; let queue = [start]; let order = [];
+  while queue.length > 0 {
+    let n = queue.shift(); order.push(n);
+    for let m of graph[n] { if !(m in seen) { seen[m] = true; queue.push(m); } }
+  }
+  return order;
+}
+function dfs(n, seen, order) {
+  seen[n] = true; order.push(n);
+  for let m of graph[n] { if !(m in seen) { dfs(m, seen, order); } }
+  return order;
+}
+Std.println("BFS:", bfs("A").join(" "));
+Std.println("DFS:", dfs("A", {}, []).join(" "));

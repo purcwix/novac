@@ -1,0 +1,16 @@
+// Generators and lazy sequences
+function generator count(from_, to) { for let i = from_; i <= to; i++ { yield i; } }
+function generator fibs() { let a = 0; let b = 1; while true { yield a; let t = a + b; a = b; b = t; } }
+function generator evens(g) { while true { let v = g.next(); if v.done { return; } if v.value % 2 == 0 { yield v.value; } } }
+let g = count(1, 5);
+let v = g.next();
+while !v.done { Std.print(v.value, " "); v = g.next(); }
+Std.println();
+let f = fibs();
+let first = [];
+repeat 12 { first.push(f.next().value); }
+Std.println("fibs:", first.join(" "));
+let e = evens(count(1, 20));
+let out = []; let x = e.next();
+while !x.done { out.push(x.value); x = e.next(); }
+Std.println("evens:", out.join(" "));

@@ -1,0 +1,12 @@
+// Letter statistics
+let text = "Novac is a small interpreted language with a huge standard library";
+let v = 0; let c = 0; let sp = 0;
+let freq = {};
+for let ch of text.toLowerCase() {
+  if ch == " " { sp++; }
+  else if "aeiou".includes(ch) { v++; freq[ch] = (freq[ch] ?? 0) + 1; }
+  else { c++; }
+}
+Std.println("vowels:", v, "consonants:", c, "spaces:", sp);
+let ks = Std.Object.keys(freq); ks.sort();
+for let k of ks { Std.println(k, "#".repeat(freq[k]), freq[k]); }

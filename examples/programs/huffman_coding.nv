@@ -1,0 +1,20 @@
+// Huffman coding
+let text = "abracadabra alakazam";
+let freq = {};
+for let ch of text { freq[ch] = (freq[ch] ?? 0) + 1; }
+let nodes = Std.Object.entries(freq).map(e => ({ ch: e[0], w: e[1], l: null, r: null }));
+while nodes.length > 1 {
+  nodes.sort((a, b) => a.w - b.w);
+  let a = nodes.shift(); let b = nodes.shift();
+  nodes.push({ ch: null, w: a.w + b.w, l: a, r: b });
+}
+let codes = {};
+function walk(n, prefix) {
+  if n.ch != null { codes[n.ch] = prefix == "" ? "0" : prefix; return; }
+  walk(n.l, prefix + "0"); walk(n.r, prefix + "1");
+}
+walk(nodes[0], "");
+let keys = Std.Object.keys(codes); keys.sort((a, b) => codes[a].length - codes[b].length || (a < b ? -1 : 1));
+for let k of keys { Std.println(("'" + k + "'").padEnd(4), freq[k], codes[k]); }
+let bits = text.split("").map(c => codes[c]).join("");
+Std.println("encoded bits:", bits.length, "vs", text.length * 8, "plain");

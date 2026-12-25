@@ -1,0 +1,11 @@
+// Pretty table printer
+function table(headers, rows) {
+  let widths = headers.map(h => h.length);
+  for let r of rows { for let i = 0; i < r.length; i++ { widths[i] = Std.Math.max(widths[i], ("" + r[i]).length); } }
+  let sep = "+" + widths.map(w => "-".repeat(w + 2)).join("+") + "+";
+  function line(cells) { return "| " + cells.map((c, i) => ("" + c).padEnd(widths[i])).join(" | ") + " |"; }
+  Std.println(sep); Std.println(line(headers)); Std.println(sep);
+  for let r of rows { Std.println(line(r)); }
+  Std.println(sep);
+}
+table(["Planet", "Moons", "Distance (AU)"], [["Mercury", 0, 0.39], ["Earth", 1, 1], ["Mars", 2, 1.52], ["Jupiter", 95, 5.2], ["Saturn", 146, 9.58]]);

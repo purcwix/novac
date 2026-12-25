@@ -1,0 +1,29 @@
+// Recursive-descent arithmetic expression evaluator
+function evaluate(src) {
+  let pos = 0;
+  function peek() { while pos < src.length && src[pos] == " " { pos++; } return pos < src.length ? src[pos] : ""; }
+  function number() {
+    let s = pos;
+    while pos < src.length && ((src[pos] >= "0" && src[pos] <= "9") || src[pos] == ".") { pos++; }
+    return Std.float(src.slice(s, pos));
+  }
+  function factor() {
+    let c = peek();
+    if c == "(" { pos++; let v = expr(); peek(); pos++; return v; }
+    if c == "-" { pos++; return -factor(); }
+    return number();
+  }
+  function power() { let b = factor(); if peek() == "^" { pos++; return b ** power(); } return b; }
+  function term() {
+    let v = power();
+    while peek() == "*" || peek() == "/" { let op = src[pos]; pos++; let r = power(); v = op == "*" ? v * r : v / r; }
+    return v;
+  }
+  function expr() {
+    let v = term();
+    while peek() == "+" || peek() == "-" { let op = src[pos]; pos++; let r = term(); v = op == "+" ? v + r : v - r; }
+    return v;
+  }
+  return expr();
+}
+for let e of ["1 + 2 * 3", "(1 + 2) * 3", "2 ^ 3 ^ 2", "-4 + 10 / 4", "3.5 * (2 - 0.5) ^ 2"] { Std.println(e.padEnd(22), "=", evaluate(e)); }

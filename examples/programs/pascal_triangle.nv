@@ -1,0 +1,11 @@
+// Pascal's triangle
+let rows = 10;
+let row = [1];
+for let r = 0; r < rows; r++ {
+  let line = row.join(" ");
+  Std.println(" ".repeat((rows - r) * 2) + line);
+  let next = [1];
+  for let i = 1; i < row.length; i++ { next.push(row[i - 1] + row[i]); }
+  next.push(1);
+  row = next;
+}

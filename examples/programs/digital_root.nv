@@ -1,0 +1,6 @@
+// Digital root and digit sums
+function digitSum(n) { let s = 0; for let ch of "" + n { s += Std.int(ch); } return s; }
+function root(n) { while n >= 10 { n = digitSum(n); } return n; }
+for let n of [16, 942, 132189, 493193, 999999999999] {
+  Std.println(n, "digit sum", digitSum(n), "root", root(n));
+}

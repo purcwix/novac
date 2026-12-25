@@ -1,0 +1,22 @@
+// Print a month calendar
+function isLeap(y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
+function daysIn(y, m) { return [31, isLeap(y) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]; }
+function dow(y, m, d) { // Sakamoto: 0 = Sunday
+  let t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+  if m < 3 { y--; }
+  return (y + Std.Math.floor(y / 4) - Std.Math.floor(y / 100) + Std.Math.floor(y / 400) + t[m - 1] + d) % 7;
+}
+function calendar(y, m) {
+  let names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  Std.println((names[m - 1] + " " + y).padStart(14 + Std.Math.floor((names[m - 1].length + 5) / 2)));
+  Std.println("Su Mo Tu We Th Fr Sa");
+  let line = "   ".repeat(dow(y, m, 1));
+  for let d = 1; d <= daysIn(y, m); d++ {
+    line += ("" + d).padStart(2) + " ";
+    if (dow(y, m, d) == 6) { Std.println(line.trimEnd()); line = ""; }
+  }
+  if line != "" { Std.println(line.trimEnd()); }
+}
+calendar(2024, 2);
+Std.println();
+calendar(2026, 12);

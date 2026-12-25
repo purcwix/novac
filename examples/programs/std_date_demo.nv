@@ -1,0 +1,10 @@
+// Std.Date helpers
+let ms = Std.Date.make(2024, 2, 29, 13, 45, 0);
+Std.println("is 2024 a leap year:", Std.Date.isLeapYear(2024), "| 2100:", Std.Date.isLeapYear(2100));
+Std.println("days in Feb 2024:", Std.Date.daysInMonth(2024, 2));
+Std.println("month name:", Std.Date.monthName(3), "| day name:", Std.Date.dayName(0));
+Std.println("valid:", Std.Date.isValid("2024-02-29"), Std.Date.isValid("not a date"));
+let p = Std.Date.parts(ms);
+Std.println("parts:", p);
+let later = Std.Date.add(ms, { days: 1, hours: 12 });
+Std.println("a day and a half later:", Std.Date.parts(later));

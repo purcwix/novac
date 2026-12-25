@@ -1,0 +1,14 @@
+// Closures: counters, accumulators, run-once
+function makeCounter(start, step_) {
+  let n = start;
+  return () => { let v = n; n += step_; return v; };
+}
+let a = makeCounter(0, 1);
+let b = makeCounter(100, 10);
+Std.println(a(), a(), a(), b(), b(), a());
+function runOnce(fn) { let done = false; let r = null; return () => { if !done { r = fn(); done = true; } return r; }; }
+let init = runOnce(() => { Std.println("initialising..."); return 42; });
+Std.println(init(), init(), init());
+let adders = [];
+for let i = 1; i <= 3; i++ { adders.push(x => x + i); }
+Std.println(adders.map(f => f(10)).join(" "));

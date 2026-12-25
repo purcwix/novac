@@ -1,0 +1,11 @@
+// Morse code encoder and decoder
+let table = { A: ".-", B: "-...", C: "-.-.", D: "-..", E: ".", F: "..-.", G: "--.", H: "....", I: "..", J: ".---",
+  K: "-.-", L: ".-..", M: "--", N: "-.", O: "---", P: ".--.", Q: "--.-", R: ".-.", S: "...", T: "-",
+  U: "..-", V: "...-", W: ".--", X: "-..-", Y: "-.--", Z: "--..", "0": "-----", "1": ".----", "2": "..---", "3": "...--" };
+let rev = {};
+for let k in table { rev[table[k]] = k; }
+function encode(s) { return s.toUpperCase().split("").map(c => c == " " ? "/" : (table[c] ?? "?")).join(" "); }
+function decode(m) { return m.split(" ").map(c => c == "/" ? " " : (rev[c] ?? "?")).join(""); }
+let e = encode("SOS save 23");
+Std.println(e);
+Std.println(decode(e));

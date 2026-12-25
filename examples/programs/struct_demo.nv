@@ -1,0 +1,11 @@
+// Structs with defaults
+struct Point { x: number = 0, y: number = 0 }
+struct Person { name: string = "anon", age: number = 0 }
+let p = Point({ x: 3, y: 4 });
+let o = Point({});
+Std.println(p, o);
+Std.println("distance from origin:", Std.Math.sqrt(p.x * p.x + p.y * p.y));
+let people = [Person({ name: "Ann", age: 31 }), Person({ name: "Bob", age: 25 }), Person({})];
+for let q of people { Std.println(f"{q.name} is {q.age}"); }
+people.sort((a, b) => a.age - b.age);
+Std.println("youngest:", people[0].name);

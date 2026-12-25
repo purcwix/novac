@@ -1,0 +1,16 @@
+// A tiny todo manager with filtering and sorting
+let todos = [];
+let nextId = 1;
+function add(text, prio) { todos.push({ id: nextId++, text: text, prio: prio, done: false }); }
+function complete(id) { for let t of todos { if t.id == id { t.done = true; } } }
+add("write docs", 2); add("fix bug #12", 1); add("buy milk", 3); add("review PR", 1); add("plan trip", 3);
+complete(2); complete(5);
+function show(title, list) {
+  Std.println(title);
+  for let t of list { Std.println(" ", t.done ? "[x]" : "[ ]", "#" + t.id, t.text, "(p" + t.prio + ")"); }
+}
+show("all:", todos);
+let open = todos.filter(t => !t.done);
+open.sort((a, b) => a.prio - b.prio || a.id - b.id);
+show("open by priority:", open);
+Std.println(todos.filter(t => t.done).length, "done of", todos.length);

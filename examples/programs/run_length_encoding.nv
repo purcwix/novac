@@ -1,0 +1,16 @@
+// Run-length encoding
+function rle(s) {
+  let out = ""; let i = 0;
+  while i < s.length { let j = i; while j < s.length && s[j] == s[i] { j++; } out += (j - i) + s[i]; i = j; }
+  return out;
+}
+function unrle(s) {
+  let out = ""; let n = "";
+  for let ch of s { if ch >= "0" && ch <= "9" { n += ch; } else { out += ch.repeat(Std.int(n)); n = ""; } }
+  return out;
+}
+let text = "WWWWWWWWWWWWBWWWWWWWWWWWWBBBWWWWWWWWWWWWWWWWWWWWWWWWBWWWWWWWWWWWWWW";
+let enc = rle(text);
+Std.println(enc);
+Std.println("roundtrip ok:", unrle(enc) == text);
+Std.println("compressed", text.length, "->", enc.length, "chars");

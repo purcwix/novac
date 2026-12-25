@@ -1,0 +1,27 @@
+// Bank accounts with classes, errors and inheritance
+class Account {
+  owner: ""  balance: 0
+  constructor(owner, balance) { this.owner = owner; this.balance = balance; }
+  deposit(x) {
+    if x <= 0 { throw "deposit must be positive"; }
+    this.balance += x;
+  }
+  withdraw(x) {
+    if x > this.balance { throw f"insufficient funds: balance {this.balance}, wanted {x}"; }
+    this.balance -= x;
+  }
+  describe() { return f"{this.owner}: {this.balance}"; }
+}
+class Savings extends Account {
+  rate: 0.05
+  constructor(owner, balance) { Super(owner, balance); this.rate = 0.05; }
+  addInterest() { this.balance += this.balance * this.rate; }
+}
+let a = Account("Ann", 100);
+a.deposit(50);
+Std.println(a.describe());
+try { a.withdraw(500); } catch e { Std.println("error:", e); }
+try { a.deposit(-1); } catch e { Std.println("error:", e); }
+let s = Savings("Sam", 1000);
+s.addInterest();
+Std.println(s.describe());

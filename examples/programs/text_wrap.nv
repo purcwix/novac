@@ -1,0 +1,15 @@
+// Word-wrap text to a column width
+function wrap(text, width) {
+  let lines = []; let line = "";
+  for let w of text.split(" ") {
+    if (line + " " + w).trim().length > width { lines.push(line); line = w; }
+    else { line = (line + " " + w).trim(); }
+  }
+  if line != "" { lines.push(line); }
+  return lines;
+}
+let t = "Novac is a tree-walking interpreter written in C++20 with a very large standard library covering math, text, files, networking and more.";
+for let w of [30, 50] {
+  Std.println("--- width", w);
+  for let l of wrap(t, w) { Std.println("|" + l.padEnd(w) + "|"); }
+}

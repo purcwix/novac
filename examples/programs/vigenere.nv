@@ -1,0 +1,15 @@
+// Vigenere cipher
+function vig(text, key, dir) {
+  let out = ""; let j = 0;
+  for let ch of text {
+    let c = ch.charCodeAt(0);
+    if c >= 65 && c <= 90 {
+      let k = key.charCodeAt(j % key.length) - 65; j++;
+      out += Std.String.fromCharCode((c - 65 + dir * k + 26) % 26 + 65);
+    } else { out += ch; }
+  }
+  return out;
+}
+let enc = vig("ATTACK AT DAWN", "LEMON", 1);
+Std.println(enc);
+Std.println(vig(enc, "LEMON", -1));

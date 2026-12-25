@@ -1,0 +1,21 @@
+// LRU cache
+class LRU {
+  cap: 3  keys: []  data: {}
+  constructor(cap) { this.cap = cap; this.keys = []; this.data = {}; }
+  touch(k) { this.keys = this.keys.filter(x => x != k); this.keys.push(k); }
+  get(k) { if k in this.data { this.touch(k); return this.data[k]; } return null; }
+  put(k, v) {
+    if !(k in this.data) && this.keys.length >= this.cap {
+      let old = this.keys.shift(); delete this.data[old];
+      Std.println("  evict", old);
+    }
+    this.data[k] = v; this.touch(k);
+  }
+}
+let c = LRU(3);
+c.put("a", 1); c.put("b", 2); c.put("c", 3);
+Std.println("get a:", c.get("a"));
+c.put("d", 4);
+Std.println("get b:", c.get("b"));
+c.put("e", 5);
+Std.println("keys (old to new):", c.keys.join(" "));

@@ -1,0 +1,28 @@
+// Singly linked list
+class Node { value: null  next: null  constructor(v) { this.value = v; this.next = null; } }
+class LinkedList {
+  head: null
+  size: 0
+  constructor() { this.head = null; this.size = 0; }
+  add(v) {
+    let n = Node(v);
+    if this.head == null { this.head = n; }
+    else { let c = this.head; while c.next != null { c = c.next; } c.next = n; }
+    this.size++;
+  }
+  reverse() {
+    let prev = null; let cur = this.head;
+    while cur != null { let nx = cur.next; cur.next = prev; prev = cur; cur = nx; }
+    this.head = prev;
+  }
+  toArray() {
+    let out = []; let c = this.head;
+    while c != null { out.push(c.value); c = c.next; }
+    return out;
+  }
+}
+let l = LinkedList();
+for let i = 1; i <= 6; i++ { l.add(i * 10); }
+Std.println(l.toArray().join(" -> "));
+l.reverse();
+Std.println(l.toArray().join(" -> "), "size", l.size);

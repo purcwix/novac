@@ -1,0 +1,12 @@
+// Reverse Polish notation calculator
+function rpn(expr) {
+  let st = [];
+  for let tok of expr.split(" ") {
+    if "+-*/^".includes(tok) && tok.length == 1 {
+      let b = st.pop(); let a = st.pop();
+      switch tok { case "+": st.push(a + b); break case "-": st.push(a - b); break case "*": st.push(a * b); break case "/": st.push(a / b); break default: st.push(a ** b) }
+    } else { st.push(Std.float(tok)); }
+  }
+  return st.pop();
+}
+for let e of ["3 4 +", "5 1 2 + 4 * + 3 -", "2 3 ^ 4 /", "15 7 1 1 + - / 3 * 2 1 1 + + -"] { Std.println(e.padEnd(34), "=", rpn(e)); }

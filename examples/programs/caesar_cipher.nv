@@ -1,0 +1,16 @@
+// Caesar cipher
+function shift(s, k) {
+  let out = "";
+  for let ch of s {
+    let c = ch.charCodeAt(0);
+    if c >= 65 && c <= 90 { out += Std.String.fromCharCode((c - 65 + k + 26) % 26 + 65); }
+    else if c >= 97 && c <= 122 { out += Std.String.fromCharCode((c - 97 + k + 26) % 26 + 97); }
+    else { out += ch; }
+  }
+  return out;
+}
+let msg = "Hello, Novac World!";
+let enc = shift(msg, 3);
+Std.println(enc);
+Std.println(shift(enc, -3));
+for let k = 1; k <= 3; k++ { Std.println("shift", k, shift("abc xyz", k)); }

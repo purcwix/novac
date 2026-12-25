@@ -1,0 +1,15 @@
+// Perfect, abundant and deficient numbers
+function sumDivisors(n) {
+  let s = 0;
+  for let i = 1; i <= n / 2; i++ { if n % i == 0 { s += i; } }
+  return s;
+}
+let perfect = []; let abundant = 0; let deficient = 0;
+for let n = 2; n <= 3000; n++ {
+  let s = sumDivisors(n);
+  if s == n { perfect.push(n); }
+  else if s > n { abundant++; }
+  else { deficient++; }
+}
+Std.println("perfect numbers up to 3000:", perfect);
+Std.println("abundant:", abundant, "deficient:", deficient);

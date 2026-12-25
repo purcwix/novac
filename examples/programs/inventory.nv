@@ -1,0 +1,14 @@
+// Inventory with totals and reports
+let items = [
+  { sku: "A100", name: "Widget", qty: 40, price: 2.5 },
+  { sku: "B200", name: "Gadget", qty: 5, price: 19.99 },
+  { sku: "C300", name: "Doohickey", qty: 0, price: 7 },
+  { sku: "D400", name: "Gizmo", qty: 12, price: 4.25 }
+];
+function value(i) { return i.qty * i.price; }
+Std.println("SKU   Name       Qty   Value");
+for let i of items { Std.println(i.sku.padEnd(5), i.name.padEnd(10), ("" + i.qty).padStart(3), value(i).toFixed(2).padStart(8)); }
+let total = items.reduce((s, i) => s + value(i), 0);
+Std.println("total value:", total.toFixed(2));
+Std.println("out of stock:", items.filter(i => i.qty == 0).map(i => i.name).join(", "));
+Std.println("low stock (<10):", items.filter(i => i.qty > 0 && i.qty < 10).map(i => i.name).join(", "));

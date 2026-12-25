@@ -1,0 +1,17 @@
+// Digits of pi using Machin's formula with BigInt arithmetic
+let B = Std.Number.BigInt;
+function arctanInv(x, unity) {
+  let sum = B(0); let xp = unity / B(x); let n = 1; let sign = 1;
+  let x2 = B(x * x);
+  while xp != B(0) {
+    let term = xp / B(n);
+    sum = sign == 1 ? sum + term : sum - term;
+    xp = xp / x2; n += 2; sign = -sign;
+  }
+  return sum;
+}
+let digits = 60;
+let unity = B(10) ** B(digits + 10);
+let pi = B(4) * (B(4) * arctanInv(5, unity) - arctanInv(239, unity));
+let s = "" + pi;
+Std.println("pi =", s[0] + "." + s.slice(1, digits + 1));

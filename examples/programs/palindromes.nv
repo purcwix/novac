@@ -1,0 +1,13 @@
+// Palindromes: words, phrases, numbers
+function clean(s) {
+  let out = "";
+  for let ch of s.toLowerCase() { if (ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") { out += ch; } }
+  return out;
+}
+function isPal(s) { let c = clean(s); return c == c.split("").reverse().join(""); }
+for let s of ["racecar", "A man, a plan, a canal: Panama", "hello", "Was it a car or a cat I saw?", "12321"] {
+  Std.println(isPal(s) ? "yes" : "no ", "-", s);
+}
+let nums = [];
+for let n = 100; n < 400; n++ { if isPal("" + n) { nums.push(n); } }
+Std.println("palindromic numbers 100-399:", nums.length);

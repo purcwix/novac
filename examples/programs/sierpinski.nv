@@ -1,0 +1,10 @@
+// Sierpinski triangle from Pascal's rule mod 2
+let n = 16;
+for let y = 0; y < n; y++ {
+  let line = " ".repeat(n - y - 1);
+  for let x = 0; x <= y; x++ {
+    // bitwise test: C(y, x) is odd iff (x & (y - x)) == 0
+    line += (x & (y - x)) == 0 ? "* " : "  ";
+  }
+  Std.println(line);
+}

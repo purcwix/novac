@@ -1,0 +1,17 @@
+// Convert numbers between bases
+let digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+function toBase(n, b) {
+  if n == 0 { return "0"; }
+  let out = "";
+  while n > 0 { out = digits[n % b] + out; n = Std.Math.floor(n / b); }
+  return out;
+}
+function fromBase(s, b) {
+  let n = 0;
+  for let ch of s.toUpperCase() { n = n * b + digits.indexOf(ch); }
+  return n;
+}
+for let n of [0, 10, 255, 1024, 65535] {
+  Std.println(f"{n}: bin={toBase(n, 2)} oct={toBase(n, 8)} hex={toBase(n, 16)} b36={toBase(n, 36)}");
+}
+Std.println(fromBase("FF", 16), fromBase("1010", 2), fromBase("ZZ", 36));

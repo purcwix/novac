@@ -1,0 +1,12 @@
+// Look-and-say sequence
+function next(s) {
+  let out = ""; let i = 0;
+  while i < s.length {
+    let j = i;
+    while j < s.length && s[j] == s[i] { j++; }
+    out += (j - i) + s[i]; i = j;
+  }
+  return out;
+}
+let s = "1";
+for let i = 1; i <= 10; i++ { Std.println(i, s); s = next(s); }

@@ -1,0 +1,12 @@
+// Mandelbrot set in ASCII
+let chars = " .:-=+*#%@";
+for let py = 0; py < 22; py++ {
+  let line = "";
+  for let px = 0; px < 64; px++ {
+    let cr = -2.2 + px * 3.2 / 64; let ci = -1.2 + py * 2.4 / 22;
+    let zr = 0; let zi = 0; let i = 0;
+    while i < 30 && zr * zr + zi * zi < 4 { let t = zr * zr - zi * zi + cr; zi = 2 * zr * zi + ci; zr = t; i++; }
+    line += chars[Std.Math.floor(i * 9 / 30)];
+  }
+  Std.println(line);
+}

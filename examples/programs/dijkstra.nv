@@ -1,0 +1,26 @@
+// Dijkstra shortest paths
+let edges = {
+  A: { B: 7, C: 9, F: 14 }, B: { A: 7, C: 10, D: 15 }, C: { A: 9, B: 10, D: 11, F: 2 },
+  D: { B: 15, C: 11, E: 6 }, E: { D: 6, F: 9 }, F: { A: 14, C: 2, E: 9 }
+};
+function dijkstra(src) {
+  let dist = {}; let prev = {}; let todo = [];
+  for let n in edges { dist[n] = 1e9; todo.push(n); }
+  dist[src] = 0;
+  while todo.length > 0 {
+    let best = todo[0];
+    for let n of todo { if dist[n] < dist[best] { best = n; } }
+    todo = todo.filter(n => n != best);
+    for let m in edges[best] {
+      let alt = dist[best] + edges[best][m];
+      if alt < dist[m] { dist[m] = alt; prev[m] = best; }
+    }
+  }
+  return { dist: dist, prev: prev };
+}
+let r = dijkstra("A");
+for let n in r.dist {
+  let path = [n]; let c = n;
+  while c in r.prev { c = r.prev[c]; path.unshift(c); }
+  Std.println(n, r.dist[n], path.join(">"));
+}

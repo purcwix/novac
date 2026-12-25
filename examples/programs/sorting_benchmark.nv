@@ -1,0 +1,12 @@
+// Compare sorting algorithms on the same data
+let rng = Std.Random.createRng(5);
+let data = [];
+for let i = 0; i < 400; i++ { data.push(rng.int(0, 10000)); }
+function bubble(a) { a = a.slice(0); for let i = 0; i < a.length; i++ { for let j = 0; j < a.length - i - 1; j++ { if a[j] > a[j+1] { let t = a[j]; a[j] = a[j+1]; a[j+1] = t; } } } return a; }
+function insertion(a) { a = a.slice(0); for let i = 1; i < a.length; i++ { let k = a[i]; let j = i - 1; while j >= 0 && a[j] > k { a[j+1] = a[j]; j--; } a[j+1] = k; } return a; }
+function builtin(a) { return a.slice(0).sort((x, y) => x - y); }
+let ref = builtin(data).join(",");
+for let entry of [["bubble", bubble], ["insertion", insertion], ["builtin", builtin]] {
+  let result = entry[1](data);
+  Std.println(entry[0].padEnd(10), "correct:", result.join(",") == ref);
+}

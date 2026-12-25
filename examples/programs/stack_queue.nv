@@ -1,0 +1,34 @@
+// Stack and queue built from classes
+class Stack {
+  items: []
+  constructor() { this.items = []; }
+  push(x) { this.items.push(x); }
+  pop() { return this.items.pop(); }
+  peek() { return this.items[this.items.length - 1]; }
+  size() { return this.items.length; }
+}
+class Queue {
+  items: []
+  constructor() { this.items = []; }
+  enqueue(x) { this.items.push(x); }
+  dequeue() { return this.items.shift(); }
+  size() { return this.items.length; }
+}
+let s = Stack(); let q = Queue();
+for let i = 1; i <= 5; i++ { s.push(i * i); q.enqueue(i * i); }
+Std.println("stack pop order:");
+while s.size() > 0 { Std.print(s.pop(), " "); }
+Std.println();
+Std.println("queue order:");
+while q.size() > 0 { Std.print(q.dequeue(), " "); }
+Std.println();
+// balanced brackets using the stack
+function balanced(str) {
+  let st = Stack(); let pairs = { ")": "(", "]": "[", "}": "{" };
+  for let ch of str {
+    if ch == "(" || ch == "[" || ch == "{" { st.push(ch); }
+    else if ch in pairs { if st.pop() != pairs[ch] { return false; } }
+  }
+  return st.size() == 0;
+}
+for let t of ["{[()]}", "([)]", "((", "a(b)c[d]"] { Std.println(t, balanced(t)); }

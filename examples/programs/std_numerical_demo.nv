@@ -1,0 +1,12 @@
+// Exact math with Std.Numerical
+let N = Std.Numerical;
+let x = N.Value(1) / 3 + N.Value(1) / 6;
+Std.println("1/3 + 1/6 =", x);
+Std.println("sqrt(8) =", N.Sqrt(8), "| sqrt(18) =", N.Sqrt(18));
+let root = N.Solve((t) => t * t - 5 * t + 6, "t");
+Std.println("t^2 - 5t + 6 = 0 ->", root);
+let y = 0;
+let sol = N.SolveSet((t) => t * t - 9, "t");
+Std.println("t^2 = 9 ->", sol, "min", sol.min, "max", sol.max);
+Std.println("17 prime:", N.IsPrime(17), "| factors of 360:", N.Factorize(360));
+Std.println("fib(90) =", N.Fibonacci(90), "| 25! =", N.Factorial(25));

@@ -1,0 +1,5 @@
+// Numbers as words, ordinals and roman numerals via Std.Number
+for let n of [0, 7, 13, 21, 100, 342, 1999, 12345] {
+  Std.println(("" + n).padStart(6), Std.Number.toWords(n), "|", Std.Number.ordinal(n), "|", n > 0 && n < 4000 ? Std.Number.toRoman(n) : "-");
+}
+Std.println(Std.Number.bytes(1536), Std.Number.bytes(5000000), Std.Number.bytes(3 * 1024 ** 3));

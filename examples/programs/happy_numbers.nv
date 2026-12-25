@@ -1,0 +1,10 @@
+// Happy numbers
+function next(n) { let s = 0; for let ch of "" + n { let d = Std.int(ch); s += d * d; } return s; }
+function happy(n) {
+  let seen = {};
+  while n != 1 && !(n in seen) { seen[n] = true; n = next(n); }
+  return n == 1;
+}
+let found = [];
+for let n = 1; found.length < 15; n++ { if happy(n) { found.push(n); } }
+Std.println("first 15 happy numbers:", found.join(" "));

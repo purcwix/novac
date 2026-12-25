@@ -1,0 +1,15 @@
+// Binary search
+function bsearch(a, target) {
+  let lo = 0; let hi = a.length - 1;
+  while lo <= hi {
+    let mid = Std.Math.floor((lo + hi) / 2);
+    if a[mid] == target { return mid; }
+    if a[mid] < target { lo = mid + 1; } else { hi = mid - 1; }
+  }
+  return -1;
+}
+let data = [];
+for let i = 0; i < 50; i++ { data.push(i * 3); }
+for let t of [0, 21, 147, 100, -5] {
+  Std.println("search", t, "->", bsearch(data, t));
+}

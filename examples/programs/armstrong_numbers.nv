@@ -1,0 +1,10 @@
+// Armstrong (narcissistic) numbers
+function isArmstrong(n) {
+  let s = "" + n;
+  let sum = 0;
+  for let ch of s { sum += Std.int(ch) ** s.length; }
+  return sum == n;
+}
+let found = [];
+for let n = 1; n < 10000; n++ { if isArmstrong(n) { found.push(n); } }
+Std.println(found.join(", "));

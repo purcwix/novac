@@ -1,0 +1,11 @@
+// Parse an INI-style config
+let text = "# comment\n[server]\nhost = localhost\nport = 8080\n\n[db]\nname = novac\nuser = admin\n; another comment\n[features]\nlogging = true";
+let cfg = {}; let section = "";
+for let raw of text.split("\n") {
+  let line = raw.trim();
+  if line == "" || line.startsWith("#") || line.startsWith(";") { continue; }
+  if line.startsWith("[") { section = line.slice(1, line.length - 1); cfg[section] = {}; }
+  else { let i = line.indexOf("="); cfg[section][line.slice(0, i).trim()] = line.slice(i + 1).trim(); }
+}
+Std.println(Std.JSON.stringify(cfg, 2));
+Std.println("port + 1 =", Std.int(cfg.server.port) + 1);

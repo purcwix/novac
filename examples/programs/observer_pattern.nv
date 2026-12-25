@@ -1,0 +1,14 @@
+// Observer pattern with closures
+class Subject {
+  subs: []
+  constructor() { this.subs = []; }
+  subscribe(fn) { this.subs.push(fn); }
+  notify(v) { for let f of this.subs { f(v); } }
+}
+let temp = Subject();
+let readings = [];
+temp.subscribe(v => readings.push(v));
+temp.subscribe(v => { if v > 30 { Std.println("ALERT: too hot:", v); } });
+temp.subscribe(v => Std.println("reading", v));
+for let t of [18, 25, 33, 29, 41] { temp.notify(t); }
+Std.println("avg:", readings.reduce((a, b) => a + b, 0) / readings.length);

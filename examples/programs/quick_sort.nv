@@ -1,0 +1,11 @@
+// Quicksort (functional style)
+function quick(a) {
+  if a.length <= 1 { return a; }
+  let pivot = a[0];
+  let rest = a.slice(1);
+  let left = rest.filter(x => x < pivot);
+  let right = rest.filter(x => x >= pivot);
+  return quick(left).concat([pivot]).concat(quick(right));
+}
+Std.println(quick([9, 4, 7, 1, 8, 2, 6, 3, 5, 0]));
+Std.println(quick(["pear", "apple", "fig", "banana"]));

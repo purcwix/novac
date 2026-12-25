@@ -1,0 +1,15 @@
+// Union-Find (disjoint sets)
+class DSU {
+  parent: []
+  constructor(n) { this.parent = []; for let i = 0; i < n; i++ { this.parent.push(i); } }
+  find(x) { while this.parent[x] != x { this.parent[x] = this.parent[this.parent[x]]; x = this.parent[x]; } return x; }
+  join(a, b) { this.parent[this.find(a)] = this.find(b); }
+  same(a, b) { return this.find(a) == this.find(b); }
+}
+let d = DSU(10);
+for let p of [[0, 1], [2, 3], [1, 3], [5, 6], [7, 8], [8, 9]] { d.join(p[0], p[1]); }
+Std.println("0~3:", d.same(0, 3), " 0~5:", d.same(0, 5), " 7~9:", d.same(7, 9));
+let groups = {};
+for let i = 0; i < 10; i++ { let r = d.find(i); if !(r in groups) { groups[r] = []; } groups[r].push(i); }
+Std.println("components:", Std.Object.values(groups).length);
+for let g of Std.Object.values(groups) { Std.println(" ", g.join(",")); }

@@ -1,0 +1,13 @@
+// Std.Collections: stack, queue, map, set
+let st = Std.Collections.Stack([1, 2, 3]);
+st.push(4);
+Std.println("stack top:", st.peek(), "pop:", st.pop(), "size:", st.size());
+let q = Std.Collections.Queue(["a", "b"]);
+q.enqueue("c");
+Std.println("dequeue:", q.dequeue(), "size:", q.size());
+let m = Std.Map.new();
+m.set("one", 1); m.set("two", 2);
+Std.println("map has two:", m.has("two"), "get one:", m.get("one"));
+let s = Std.Set.new([1, 2, 2, 3, 3, 3]);
+s.add(9);
+Std.println("set has 3:", s.has(3), "has 5:", s.has(5));

@@ -1,0 +1,9 @@
+// Newton's method for square roots
+function newtonSqrt(a) {
+  let x = a > 1 ? a / 2 : 1;
+  for let i = 0; i < 20; i++ { x = (x + a / x) / 2; }
+  return x;
+}
+for let a of [2, 9, 10, 144, 0.25, 1e6] {
+  Std.println(f"sqrt({a}) = {newtonSqrt(a)}   builtin: {Std.Math.sqrt(a)}");
+}

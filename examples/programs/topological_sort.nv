@@ -1,0 +1,13 @@
+// Topological sort (Kahn's algorithm)
+let deps = { shirt: ["tie", "belt"], tie: ["jacket"], pants: ["shoes", "belt"], belt: ["jacket"], socks: ["shoes"], shoes: [], jacket: [], undershorts: ["pants", "shoes"] };
+let indeg = {};
+for let n in deps { if !(n in indeg) { indeg[n] = 0; } for let m of deps[n] { indeg[m] = (indeg[m] ?? 0) + 1; } }
+let ready = []; let order = [];
+for let n in indeg { if indeg[n] == 0 { ready.push(n); } }
+ready.sort();
+while ready.length > 0 {
+  let n = ready.shift(); order.push(n);
+  for let m of deps[n] { indeg[m]--; if indeg[m] == 0 { ready.push(m); ready.sort(); } }
+}
+Std.println("get dressed in this order:");
+Std.println(order.join(" -> "));

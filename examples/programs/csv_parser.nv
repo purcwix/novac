@@ -1,0 +1,12 @@
+// CSV parsing and a small report
+let csv = "name,dept,salary\nAnn,eng,120\nBob,ops,90\nCid,eng,110\nDee,ops,95\nEve,hr,70";
+let lines = csv.split("\n");
+let header = lines[0].split(",");
+let rows = lines.slice(1).map(l => { let c = l.split(","); let o = {}; for let i = 0; i < header.length; i++ { o[header[i]] = c[i]; } return o; });
+Std.println(rows.length, "rows, columns:", header.join(" | "));
+let byDept = {};
+for let r of rows { if !(r.dept in byDept) { byDept[r.dept] = []; } byDept[r.dept].push(Std.int(r.salary)); }
+for let d in byDept {
+  let xs = byDept[d];
+  Std.println(d.padEnd(4), "n =", xs.length, "avg =", (xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(1));
+}

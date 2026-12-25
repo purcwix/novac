@@ -1,0 +1,14 @@
+// Numerical integration: Simpson vs trapezoid
+function simpson(f, a, b, n) {
+  let h = (b - a) / n; let s = f(a) + f(b);
+  for let i = 1; i < n; i++ { s += f(a + i * h) * (i % 2 == 0 ? 2 : 4); }
+  return s * h / 3;
+}
+function trapezoid(f, a, b, n) {
+  let h = (b - a) / n; let s = (f(a) + f(b)) / 2;
+  for let i = 1; i < n; i++ { s += f(a + i * h); }
+  return s * h;
+}
+Std.println("integral of x^2 on [0,3] (exact 9):", simpson(x => x * x, 0, 3, 100), trapezoid(x => x * x, 0, 3, 100));
+Std.println("integral of sin on [0,pi] (exact 2):", simpson(Std.Math.sin, 0, Std.Math.PI, 100));
+Std.println("integral of 1/x on [1,e] (exact 1):", simpson(x => 1 / x, 1, Std.Math.E, 200));

@@ -1,0 +1,10 @@
+// Compound interest table
+let principal = 10000; let apr = 0.05;
+Std.println("year  balance");
+for let y = 0; y <= 30; y += 5 {
+  let bal = principal * (1 + apr) ** y;
+  Std.println(("" + y).padStart(4), bal.toFixed(2).padStart(12));
+}
+let years = 0; let bal = principal;
+while bal < principal * 2 { bal *= 1 + apr; years++; }
+Std.println("doubles after", years, "years");

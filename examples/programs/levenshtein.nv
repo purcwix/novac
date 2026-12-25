@@ -1,0 +1,17 @@
+// Edit distance with dynamic programming
+function lev(a, b) {
+  let prev = [];
+  for let j = 0; j <= b.length; j++ { prev.push(j); }
+  for let i = 1; i <= a.length; i++ {
+    let cur = [i];
+    for let j = 1; j <= b.length; j++ {
+      let cost = a[i - 1] == b[j - 1] ? 0 : 1;
+      cur.push(Std.Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost));
+    }
+    prev = cur;
+  }
+  return prev[b.length];
+}
+for let p of [["kitten", "sitting"], ["flaw", "lawn"], ["novac", "nova"], ["", "abc"], ["same", "same"]] {
+  Std.println(f"{p[0]} -> {p[1]}: {lev(p[0], p[1])}");
+}

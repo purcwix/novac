@@ -1,0 +1,13 @@
+// Loan amortization schedule
+let loan = 20000; let annual = 0.06; let months = 12;
+let r = annual / 12;
+let payment = loan * r / (1 - (1 + r) ** -months);
+Std.println("monthly payment:", payment.toFixed(2));
+Std.println("month  interest  principal   balance");
+let bal = loan; let totalInterest = 0;
+for let m = 1; m <= months; m++ {
+  let interest = bal * r; let princ = payment - interest;
+  bal -= princ; totalInterest += interest;
+  Std.println(("" + m).padStart(5), interest.toFixed(2).padStart(9), princ.toFixed(2).padStart(10), Std.Math.abs(bal).toFixed(2).padStart(10));
+}
+Std.println("total interest:", totalInterest.toFixed(2));

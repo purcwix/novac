@@ -1,0 +1,13 @@
+// Flood fill on a text canvas
+let canvas = [
+  "..........", ".####.....", ".#..#..##.", ".#..#..##.", ".####.....", ".........."
+].map(r => r.split(""));
+function fill(x, y, from_, to_) {
+  if y < 0 || y >= canvas.length || x < 0 || x >= canvas[0].length { return 0; }
+  if canvas[y][x] != from_ { return 0; }
+  canvas[y][x] = to_;
+  return 1 + fill(x + 1, y, from_, to_) + fill(x - 1, y, from_, to_) + fill(x, y + 1, from_, to_) + fill(x, y - 1, from_, to_);
+}
+Std.println("filled inside:", fill(2, 2, ".", "~"));
+Std.println("filled outside:", fill(0, 0, ".", "o"));
+for let r of canvas { Std.println(r.join("")); }

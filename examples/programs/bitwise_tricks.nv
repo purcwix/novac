@@ -1,0 +1,11 @@
+// Bit manipulation tricks
+function bits(n) { return n.toString(2).padStart(8, "0"); }
+let a = 0b101101; let b = 0b110011;
+Std.println("a      =", bits(a)); Std.println("b      =", bits(b));
+Std.println("a & b  =", bits(a & b)); Std.println("a | b  =", bits(a | b)); Std.println("a ^ b  =", bits(a ^ b));
+Std.println("a << 2 =", bits(a << 2)); Std.println("a >> 2 =", bits(a >> 2));
+function popcount(n) { let c = 0; while n > 0 { c += n & 1; n = n >> 1; } return c; }
+function isPow2(n) { return n > 0 && (n & (n - 1)) == 0; }
+Std.println("popcount(255) =", popcount(255), " isPow2:", [1, 6, 64, 100, 1024].map(isPow2).join(","));
+let x = 5; let y = 9; x = x ^ y; y = x ^ y; x = x ^ y;
+Std.println("xor swap:", x, y);

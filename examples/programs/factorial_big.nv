@@ -1,0 +1,10 @@
+// Big factorials with BigInt
+function fact(n) {
+  let r = Std.Number.BigInt(1);
+  for let i = 2; i <= n; i++ { r = r * Std.Number.BigInt(i); }
+  return r;
+}
+Std.println("20! =", fact(20));
+Std.println("30! =", fact(30));
+Std.println("50! =", fact(50));
+Std.println("digits in 100! =", ("" + fact(100)).length);

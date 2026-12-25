@@ -1,0 +1,34 @@
+// Binary search tree with traversals
+class Tree {
+  value: null  left: null  right: null
+  constructor(v) { this.value = v; this.left = null; this.right = null; }
+  insert(v) {
+    if v < this.value {
+      if this.left == null { this.left = Tree(v); } else { this.left.insert(v); }
+    } else {
+      if this.right == null { this.right = Tree(v); } else { this.right.insert(v); }
+    }
+  }
+  inorder(out) {
+    if this.left != null { this.left.inorder(out); }
+    out.push(this.value);
+    if this.right != null { this.right.inorder(out); }
+    return out;
+  }
+  preorder(out) {
+    out.push(this.value);
+    if this.left != null { this.left.preorder(out); }
+    if this.right != null { this.right.preorder(out); }
+    return out;
+  }
+  height() {
+    let l = this.left == null ? 0 : this.left.height();
+    let r = this.right == null ? 0 : this.right.height();
+    return 1 + Std.Math.max(l, r);
+  }
+}
+let t = Tree(50);
+for let v of [30, 70, 20, 40, 60, 80, 35, 65] { t.insert(v); }
+Std.println("inorder :", t.inorder([]).join(" "));
+Std.println("preorder:", t.preorder([]).join(" "));
+Std.println("height  :", t.height());

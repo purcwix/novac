@@ -1,0 +1,9 @@
+// Estimate pi by random sampling
+let rng = Std.Random.createRng(1);
+let inside = 0; let N = 100000;
+for let i = 1; i <= N; i++ {
+  let x = rng.float(); let y = rng.float();
+  if x * x + y * y <= 1 { inside++; }
+  if i == 1000 || i == 10000 || i == 100000 { Std.println(f"after {i} samples: pi ~ {4 * inside / i}"); }
+}
+Std.println("actual:", Std.Math.PI);

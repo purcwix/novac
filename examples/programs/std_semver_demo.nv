@@ -1,0 +1,7 @@
+// Semantic versioning helpers
+let versions = ["1.2.3", "1.10.0", "2.0.0-beta.1", "1.2.10", "0.9.9", "2.0.0"];
+Std.println("sorted:", Std.Semver.sort(versions).join("  "));
+Std.println("1.10.0 > 1.2.3:", Std.Semver.gt("1.10.0", "1.2.3"));
+Std.println("satisfies ^1.2.0:", versions.filter(v => Std.Semver.satisfies(v, "^1.2.0")).join(", "));
+Std.println("max satisfying <2.0.0:", Std.Semver.maxSatisfying(versions, "<2.0.0"));
+Std.println("diff 1.2.3 -> 1.10.0:", Std.Semver.diff("1.2.3", "1.10.0"));

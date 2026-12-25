@@ -1,0 +1,23 @@
+// Polymorphism with a shape hierarchy
+class Shape {
+  name: "shape"
+  area() { return 0; }
+  describe() { return f"{this.name} with area {Std.Math.round(this.area() * 100) / 100}"; }
+}
+class Circle extends Shape {
+  r: 1
+  constructor(r) { Super(); this.r = r; this.name = "circle"; }
+  area() { return Std.Math.PI * this.r * this.r; }
+}
+class Rect extends Shape {
+  w: 1  h: 1
+  constructor(w, h) { Super(); this.w = w; this.h = h; this.name = "rectangle"; }
+  area() { return this.w * this.h; }
+}
+class Square extends Rect {
+  constructor(s) { Super(s, s); this.name = "square"; }
+}
+let shapes = [Circle(2), Rect(3, 4), Square(5), Circle(0.5)];
+for let s of shapes { Std.println(s.describe()); }
+let total = shapes.reduce((acc, s) => acc + s.area(), 0);
+Std.println("total area:", Std.Math.round(total * 100) / 100);

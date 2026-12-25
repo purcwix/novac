@@ -1,0 +1,12 @@
+// Currying, partial application, composition
+let add = a => b => a + b;
+let mul = a => b => a * b;
+let compose = (f, g) => x => f(g(x));
+let pipe = (...fs) => x => fs.reduce((acc, f) => f(acc), x);
+let inc = add(1); let dbl = mul(2);
+Std.println(inc(5), dbl(5), compose(inc, dbl)(5), compose(dbl, inc)(5));
+let process = pipe(x => x + 3, x => x * x, x => x - 1, x => "" + x);
+Std.println(process(2), typeof(process(2)));
+function bindArgs(f, ...bound) { return (...rest) => f(...bound, ...rest); }
+let greet = (greeting, name) => greeting + ", " + name + "!";
+Std.println(bindArgs(greet, "Hello")("Ann"), bindArgs(greet, "Hi", "Bob")());

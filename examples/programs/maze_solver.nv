@@ -1,0 +1,33 @@
+// Solve a maze with BFS
+let maze = [
+  "S.#.......",
+  ".##.#####.",
+  "....#...#.",
+  ".####.#.#.",
+  "......#...",
+  "#####.###.",
+  "......#..E"
+];
+let H = maze.length; let W = maze[0].length;
+let start = null; let goal = null;
+for let y = 0; y < H; y++ { for let x = 0; x < W; x++ {
+  if maze[y][x] == "S" { start = [x, y]; } if maze[y][x] == "E" { goal = [x, y]; }
+} }
+let prev = {}; let queue = [start]; prev[start.join(",")] = null;
+while queue.length > 0 {
+  let c = queue.shift();
+  if c[0] == goal[0] && c[1] == goal[1] { break; }
+  for let d of [[1,0],[-1,0],[0,1],[0,-1]] {
+    let nx = c[0] + d[0]; let ny = c[1] + d[1]; let k = nx + "," + ny;
+    if nx < 0 || ny < 0 || nx >= W || ny >= H || maze[ny][nx] == "#" || k in prev { continue; }
+    prev[k] = c; queue.push([nx, ny]);
+  }
+}
+let path = {}; let c = goal; let len = 0;
+while c != null { path[c.join(",")] = true; c = prev[c.join(",")]; len++; }
+Std.println("shortest path length:", len - 1);
+for let y = 0; y < H; y++ {
+  let line = "";
+  for let x = 0; x < W; x++ { let ch = maze[y][x]; line += (ch == "." && (x + "," + y) in path) ? "*" : ch; }
+  Std.println(line);
+}

@@ -1,0 +1,11 @@
+// Traffic light state machine with an enum
+enum Light { Red = 0, Green = 1, Yellow = 2 }
+let order = [Light.Green, Light.Yellow, Light.Red];
+let seconds = { Red: 30, Green: 25, Yellow: 5 };
+let state = Light.Red;
+let clock = 0;
+for let i = 0; i < 7; i++ {
+  Std.println(f"t={clock}: {state.variant} (value {state.value}) for {seconds[state.variant]}s");
+  clock += seconds[state.variant];
+  state = order[i % 3];
+}

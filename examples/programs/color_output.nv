@@ -1,0 +1,7 @@
+// ANSI colors via Std.Color
+Std.println(Std.Color.red("red text"), Std.Color.green("green text"), Std.Color.blue("blue text"));
+Std.println(Std.Color.bold("bold"), Std.Color.yellow("yellow"), Std.Color.cyan("cyan"), Std.Color.magenta("magenta"));
+for let i = 0; i <= 10; i++ {
+  let bar = "#".repeat(i) + ".".repeat(10 - i);
+  Std.println(i < 4 ? Std.Color.red(bar) : i < 8 ? Std.Color.yellow(bar) : Std.Color.green(bar), i * 10 + "%");
+}

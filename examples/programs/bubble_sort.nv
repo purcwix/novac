@@ -1,0 +1,20 @@
+// Bubble sort with early exit
+function bubble(a) {
+  let arr = a.slice(0);
+  let n = arr.length;
+  let swapped = true;
+  while swapped {
+    swapped = false;
+    for let i = 1; i < n; i++ {
+      if arr[i - 1] > arr[i] {
+        let t = arr[i - 1]; arr[i - 1] = arr[i]; arr[i] = t;
+        swapped = true;
+      }
+    }
+    n--;
+  }
+  return arr;
+}
+Std.println(bubble([64, 34, 25, 12, 22, 11, 90, 5]));
+Std.println(bubble([3, 2, 1]));
+Std.println(bubble([]));

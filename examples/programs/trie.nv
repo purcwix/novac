@@ -1,0 +1,26 @@
+// Prefix tree
+class Trie {
+  root: {}
+  constructor() { this.root = {}; }
+  insert(w) {
+    let n = this.root;
+    for let ch of w { if !(ch in n) { n[ch] = {}; } n = n[ch]; }
+    n["$"] = true;
+  }
+  collect(n, prefix, out) {
+    if "$" in n { out.push(prefix); }
+    let keys = Std.Object.keys(n).filter(k => k != "$"); keys.sort();
+    for let k of keys { this.collect(n[k], prefix + k, out); }
+    return out;
+  }
+  withPrefix(p) {
+    let n = this.root;
+    for let ch of p { if !(ch in n) { return []; } n = n[ch]; }
+    return this.collect(n, p, []);
+  }
+}
+let t = Trie();
+for let w of ["car", "card", "care", "cat", "dog", "dot", "do"] { t.insert(w); }
+Std.println("ca*:", t.withPrefix("ca").join(", "));
+Std.println("do*:", t.withPrefix("do").join(", "));
+Std.println("x*:", t.withPrefix("x").length);

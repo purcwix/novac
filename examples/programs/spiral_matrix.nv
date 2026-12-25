@@ -1,0 +1,14 @@
+// Fill an n x n matrix in a spiral
+function spiral(n) {
+  let m = [];
+  for let i = 0; i < n; i++ { let r = []; for let j = 0; j < n; j++ { r.push(0); } m.push(r); }
+  let top = 0; let bottom = n - 1; let left = 0; let right = n - 1; let k = 1;
+  while top <= bottom && left <= right {
+    for let j = left; j <= right; j++ { m[top][j] = k++; } top++;
+    for let i = top; i <= bottom; i++ { m[i][right] = k++; } right--;
+    if top <= bottom { for let j = right; j >= left; j-- { m[bottom][j] = k++; } bottom--; }
+    if left <= right { for let i = bottom; i >= top; i-- { m[i][left] = k++; } left++; }
+  }
+  return m;
+}
+for let row of spiral(5) { Std.println(row.map(v => ("" + v).padStart(3)).join("")); }

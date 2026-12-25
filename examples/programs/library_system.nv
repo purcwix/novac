@@ -1,0 +1,27 @@
+// Library checkout system
+class Book {
+  title: ""  author: ""  out: false
+  constructor(t, a) { this.title = t; this.author = a; this.out = false; }
+}
+class Library {
+  books: []
+  constructor() { this.books = []; }
+  add(b) { this.books.push(b); }
+  find(title) { for let b of this.books { if b.title == title { return b; } } return null; }
+  checkout(title) {
+    let b = this.find(title);
+    if b == null { return "no such book: " + title; }
+    if b.out { return title + " is already checked out"; }
+    b.out = true; return "checked out " + title;
+  }
+  giveBack(title) { let b = this.find(title); if b != null { b.out = false; } return "returned " + title; }
+  available() { return this.books.filter(b => !b.out).map(b => b.title); }
+}
+let lib = Library();
+lib.add(Book("Dune", "Herbert")); lib.add(Book("Emma", "Austen")); lib.add(Book("Ulysses", "Joyce"));
+Std.println(lib.checkout("Dune"));
+Std.println(lib.checkout("Dune"));
+Std.println(lib.checkout("Hamlet"));
+Std.println("available:", lib.available().join(", "));
+Std.println(lib.giveBack("Dune"));
+Std.println("available:", lib.available().join(", "));

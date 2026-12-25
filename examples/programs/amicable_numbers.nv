@@ -1,0 +1,7 @@
+// Amicable number pairs below 3000
+function d(n) { let s = 0; for let i = 1; i <= n / 2; i++ { if n % i == 0 { s += i; } } return s; }
+let seen = {};
+for let a = 2; a < 3000; a++ {
+  let b = d(a);
+  if b != a && b < 3000 && d(b) == a && !(a in seen) { Std.println(a, "and", b); seen[a] = true; seen[b] = true; }
+}

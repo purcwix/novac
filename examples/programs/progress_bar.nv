@@ -1,0 +1,6 @@
+// Text progress bars
+function bar(pct, width) {
+  let full = Std.Math.round(pct * width / 100);
+  return "[" + "=".repeat(full) + (full < width ? ">" : "") + " ".repeat(Std.Math.max(0, width - full - 1)) + "] " + ("" + pct).padStart(3) + "%";
+}
+for let p = 0; p <= 100; p += 10 { Std.println(bar(p, 30)); }

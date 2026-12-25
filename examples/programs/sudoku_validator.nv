@@ -1,0 +1,20 @@
+// Validate a completed sudoku grid
+let grid = [
+  "534678912", "672195348", "198342567", "859761423", "426853791",
+  "713924856", "961537284", "287419635", "345286179"
+].map(r => r.split("").map(c => Std.int(c)));
+function valid(g) {
+  for let i = 0; i < 9; i++ {
+    let row = {}; let col = {}; let box = {};
+    for let j = 0; j < 9; j++ {
+      let a = g[i][j]; let b = g[j][i];
+      let c = g[3 * Std.Math.floor(i / 3) + Std.Math.floor(j / 3)][3 * (i % 3) + (j % 3)];
+      if a in row || b in col || c in box { return false; }
+      row[a] = true; col[b] = true; box[c] = true;
+    }
+  }
+  return true;
+}
+Std.println("valid grid:", valid(grid));
+grid[0][0] = 5; grid[0][1] = 5;
+Std.println("after tampering:", valid(grid));

@@ -1,0 +1,10 @@
+// Power set via bitmasks
+let items = ["x", "y", "z"];
+let total = 2 ** items.length;
+for let mask = 0; mask < total; mask++ {
+  let sub = [];
+  for let i = 0; i < items.length; i++ {
+    if Std.Math.floor(mask / (2 ** i)) % 2 == 1 { sub.push(items[i]); }
+  }
+  Std.println("{" + sub.join(", ") + "}");
+}

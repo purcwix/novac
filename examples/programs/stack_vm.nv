@@ -1,0 +1,26 @@
+// A tiny stack-based virtual machine
+let program = [
+  ["push", 10], ["store", "n"], ["push", 1], ["store", "acc"],
+  ["load", "n"], ["jz", 15],
+  ["load", "acc"], ["load", "n"], ["mul"], ["store", "acc"],
+  ["load", "n"], ["push", 1], ["sub"], ["store", "n"],
+  ["jmp", 4],
+  ["load", "acc"], ["print"], ["halt"]
+];
+let stack = []; let vars = {}; let pc = 0; let steps = 0;
+while true {
+  let ins = program[pc]; pc++; steps++;
+  let op = ins[0];
+  switch op {
+    case "push": stack.push(ins[1]); break
+    case "store": vars[ins[1]] = stack.pop(); break
+    case "load": stack.push(vars[ins[1]]); break
+    case "mul": { let b = stack.pop(); stack.push(stack.pop() * b); break }
+    case "sub": { let b = stack.pop(); stack.push(stack.pop() - b); break }
+    case "jz": if stack.pop() == 0 { pc = ins[1]; } break
+    case "jmp": pc = ins[1]; break
+    case "print": Std.println("output:", stack.pop()); break
+    default: Std.println("halted after", steps, "instructions"); pc = -1
+  }
+  if pc < 0 { break; }
+}

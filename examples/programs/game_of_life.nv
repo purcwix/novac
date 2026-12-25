@@ -1,0 +1,30 @@
+// Conway's Game of Life: a glider
+let W = 10; let H = 8;
+let grid = [];
+for let y = 0; y < H; y++ { let r = []; for let x = 0; x < W; x++ { r.push(0); } grid.push(r); }
+for let p of [[1, 0], [2, 1], [0, 2], [1, 2], [2, 2]] { grid[p[1]][p[0]] = 1; }
+function neighbors(x, y) {
+  let n = 0;
+  for let dy = -1; dy <= 1; dy++ { for let dx = -1; dx <= 1; dx++ {
+    if dx == 0 && dy == 0 { continue; }
+    n += grid[(y + dy + H) % H][(x + dx + W) % W];
+  } }
+  return n;
+}
+function show(gen) {
+  Std.println("generation", gen);
+  for let row of grid { Std.println(row.map(c => c == 1 ? "#" : ".").join("")); }
+}
+for let gen = 0; gen < 4; gen++ {
+  show(gen);
+  let next = [];
+  for let y = 0; y < H; y++ {
+    let r = [];
+    for let x = 0; x < W; x++ {
+      let n = neighbors(x, y);
+      r.push(grid[y][x] == 1 ? (n == 2 || n == 3 ? 1 : 0) : (n == 3 ? 1 : 0));
+    }
+    next.push(r);
+  }
+  grid = next;
+}

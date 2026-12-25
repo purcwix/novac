@@ -1,0 +1,7 @@
+// Celsius / Fahrenheit / Kelvin table
+Std.println("   C       F       K");
+for let c = -40; c <= 100; c += 20 {
+  let f = c * 9 / 5 + 32; let k = c + 273.15;
+  Std.println(("" + c).padStart(4), f.toFixed(1).padStart(7), k.toFixed(2).padStart(8));
+}
+Std.println("-40 is the same in C and F:", -40 * 9 / 5 + 32 == -40);

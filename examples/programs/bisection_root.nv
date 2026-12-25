@@ -1,0 +1,11 @@
+// Root finding with bisection
+function bisect(f, lo, hi) {
+  for let i = 0; i < 60; i++ {
+    let mid = (lo + hi) / 2;
+    if f(lo) * f(mid) <= 0 { hi = mid; } else { lo = mid; }
+  }
+  return (lo + hi) / 2;
+}
+Std.println("root of x^3 - x - 2:", bisect(x => x * x * x - x - 2, 1, 2));
+Std.println("root of cos(x) - x:", bisect(x => Std.Math.cos(x) - x, 0, 1));
+Std.println("sqrt(2):", bisect(x => x * x - 2, 0, 2));

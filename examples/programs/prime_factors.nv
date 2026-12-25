@@ -1,0 +1,14 @@
+// Prime factorization
+function factor(n) {
+  let out = []; let d = 2;
+  while d * d <= n { while n % d == 0 { out.push(d); n = n / d; } d++; }
+  if n > 1 { out.push(n); }
+  return out;
+}
+for let n of [12, 97, 360, 1001, 65536, 600851475143] {
+  let f = factor(n);
+  let groups = {};
+  for let p of f { groups[p] = (groups[p] ?? 0) + 1; }
+  let txt = Std.Object.entries(groups).map(e => e[1] > 1 ? e[0] + "^" + e[1] : "" + e[0]).join(" x ");
+  Std.println(n, "=", txt);
+}

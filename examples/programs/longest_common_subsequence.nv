@@ -1,0 +1,16 @@
+// LCS with reconstruction
+function lcs(a, b) {
+  let dp = [];
+  for let i = 0; i <= a.length; i++ { let r = []; for let j = 0; j <= b.length; j++ { r.push(0); } dp.push(r); }
+  for let i = 1; i <= a.length; i++ { for let j = 1; j <= b.length; j++ {
+    dp[i][j] = a[i-1] == b[j-1] ? dp[i-1][j-1] + 1 : Std.Math.max(dp[i-1][j], dp[i][j-1]);
+  } }
+  let out = ""; let i = a.length; let j = b.length;
+  while i > 0 && j > 0 {
+    if a[i-1] == b[j-1] { out = a[i-1] + out; i--; j--; }
+    else if dp[i-1][j] >= dp[i][j-1] { i--; } else { j--; }
+  }
+  return out;
+}
+Std.println(lcs("AGGTAB", "GXTXAYB"));
+Std.println(lcs("the quick brown fox", "a quick brown dog"));

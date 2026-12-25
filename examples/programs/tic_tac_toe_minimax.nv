@@ -1,0 +1,32 @@
+// Unbeatable tic-tac-toe using minimax
+let lines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+function winner(b) {
+  for let l of lines { if b[l[0]] != " " && b[l[0]] == b[l[1]] && b[l[1]] == b[l[2]] { return b[l[0]]; } }
+  return b.includes(" ") ? null : "draw";
+}
+function minimax(b, player) {
+  let w = winner(b);
+  if w == "X" { return { score: 1 }; }
+  if w == "O" { return { score: -1 }; }
+  if w == "draw" { return { score: 0 }; }
+  let best = { score: player == "X" ? -2 : 2, move: -1 };
+  for let i = 0; i < 9; i++ {
+    if b[i] == " " {
+      b[i] = player;
+      let r = minimax(b, player == "X" ? "O" : "X");
+      b[i] = " ";
+      if (player == "X" && r.score > best.score) || (player == "O" && r.score < best.score) { best = { score: r.score, move: i }; }
+    }
+  }
+  return best;
+}
+function show(b) { for let r = 0; r < 3; r++ { Std.println(" " + b[r*3] + "|" + b[r*3+1] + "|" + b[r*3+2]); } }
+let board = [" "," "," "," "," "," "," "," "," "];
+let turn = "X";
+while winner(board) == null {
+  let m = minimax(board, turn);
+  board[m.move] = turn;
+  turn = turn == "X" ? "O" : "X";
+}
+show(board);
+Std.println("result:", winner(board));

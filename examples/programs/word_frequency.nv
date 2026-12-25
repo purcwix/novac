@@ -1,0 +1,7 @@
+// Word frequency counter
+let text = "the quick brown fox jumps over the lazy dog the fox barks and the dog runs away quick quick";
+let counts = {};
+for let w of text.split(" ") { counts[w] = (counts[w] ?? 0) + 1; }
+let entries = Std.Object.entries(counts);
+entries.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+for let e of entries.slice(0, 5) { Std.println(e[0].padEnd(8), "#".repeat(e[1]), e[1]); }

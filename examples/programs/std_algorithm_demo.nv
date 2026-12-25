@@ -1,0 +1,9 @@
+// Std.Algorithm helpers
+let a = [5, 3, 8, 1, 9, 2, 8];
+Std.println("unique:", Std.Algorithm.unique(a.slice(0).sort()));
+Std.println("max / min:", Std.Algorithm.maxElement(a), Std.Algorithm.minElement(a));
+Std.println("count > 4:", Std.Algorithm.countIf(a, x => x > 4));
+let sorted = a.slice(0).sort((x, y) => x - y);
+Std.println("sorted:", sorted, "is sorted:", Std.Algorithm.isSorted(sorted));
+Std.println("binary search 8:", Std.Algorithm.binarySearch(sorted, 8));
+Std.println("union:", Std.Algorithm.setUnion([1, 2, 3], [3, 4]), "intersection:", Std.Algorithm.setIntersection([1, 2, 3], [2, 3, 4]));

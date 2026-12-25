@@ -1,0 +1,10 @@
+// Events: on / emit
+let log = [];
+on "login" (user) { log.push("login:" + user); Std.println("welcome,", user); }
+on "login" (user) { Std.println("audit: login by", user); }
+on "purchase" (item) { log.push("buy:" + item); Std.println("bought", item); }
+emit "login", "ann";
+emit "purchase", "book";
+emit "purchase", "pen";
+emit "login", "bob";
+Std.println("log:", log.join(", "));

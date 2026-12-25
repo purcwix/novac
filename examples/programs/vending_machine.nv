@@ -1,0 +1,20 @@
+// Vending machine: switch-based state handling
+let stock = { cola: 3, chips: 1, gum: 0 };
+let price = { cola: 150, chips: 100, gum: 50 };
+let credit = 0;
+function insert(c) { credit += c; Std.println("credit:", credit); }
+function select(item) {
+  switch item {
+    case "cola":
+    case "chips":
+    case "gum":
+      if stock[item] == 0 { Std.println(item, "is sold out"); }
+      else if credit < price[item] { Std.println("need", price[item] - credit, "more for", item); }
+      else { stock[item]--; credit -= price[item]; Std.println("dispensed", item, "- change due", credit); credit = 0; }
+      break
+    default:
+      Std.println("unknown item", item)
+  }
+}
+insert(100); select("cola"); insert(100); select("cola");
+select("gum"); insert(100); select("chips"); select("tea");

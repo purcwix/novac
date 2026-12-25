@@ -1,0 +1,14 @@
+// Towers of Hanoi
+let moves = 0;
+function hanoi(n, src, dst, tmp) {
+  if n == 0 { return; }
+  hanoi(n - 1, src, tmp, dst);
+  moves++;
+  if n >= 3 || moves <= 7 { Std.println(f"move disk {n}: {src} -> {dst}"); }
+  hanoi(n - 1, tmp, dst, src);
+}
+hanoi(3, "A", "C", "B");
+Std.println("total moves for 3 disks:", moves);
+moves = 0;
+hanoi(10, "A", "C", "B");
+Std.println("total moves for 10 disks:", moves);

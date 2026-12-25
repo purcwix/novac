@@ -1,0 +1,8 @@
+// JSON stringify / parse
+let doc = { name: "Novac", version: 1.5, tags: ["fast", "small", "fun"], nested: { ok: true, nothing: null, list: [1, [2, 3]] } };
+let text = Std.JSON.stringify(doc);
+Std.println(text);
+Std.println(Std.JSON.stringify(doc, 2));
+let back = Std.JSON.parse(text);
+Std.println(back.tags[1], back.nested.list[1][0], back.nested.ok, back.version * 2);
+Std.println("equal after roundtrip:", Std.Object.deepEqual(doc, back));

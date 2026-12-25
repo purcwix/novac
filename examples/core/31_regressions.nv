@@ -39,3 +39,8 @@ class RegB extends RegA { constructor(s) { Super(s); }  hi() { return "B>" + Sup
 class RegC extends RegB { constructor(s) { Super(s + 1); } hi() { return "C>" + Super.hi(); } }
 let regc = RegC(5);
 if regc.get() != 6 || regc.hi() != "C>B>A" { Std.println("REG FAIL: 3-level inheritance"); }
+
+// typeof sees parameters and outer-scope variables (not just the innermost scope)
+let regOuter = 5;
+function regTypeof(p) { return typeof(p) + "," + typeof(regOuter) + "," + typeof(neverDeclared); }
+check("typeof in function", regTypeof("s"), "string,number,undefined");

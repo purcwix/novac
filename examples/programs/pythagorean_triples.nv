@@ -1,0 +1,8 @@
+// Pythagorean triples up to 50
+let found = [];
+for let a = 1; a <= 50; a++ { for let b = a; b <= 50; b++ {
+  let c = Std.Math.sqrt(a * a + b * b);
+  if c == Std.Math.floor(c) && c <= 50 { found.push([a, b, c]); }
+} }
+for let t of found { Std.println(f"{t[0]}^2 + {t[1]}^2 = {t[2]}^2"); }
+Std.println(found.length, "triples");

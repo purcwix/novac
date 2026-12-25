@@ -1,0 +1,10 @@
+// Pig Latin translator
+function pig(word) {
+  let vowels = "aeiou";
+  if vowels.includes(word[0].toLowerCase()) { return word + "way"; }
+  let i = 0;
+  while i < word.length && !vowels.includes(word[i].toLowerCase()) { i++; }
+  return word.slice(i) + word.slice(0, i) + "ay";
+}
+let sentence = "the quick brown fox jumps over the lazy dog and eats apples";
+Std.println(sentence.split(" ").map(pig).join(" "));

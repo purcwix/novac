@@ -1,0 +1,13 @@
+// Seeded rock-paper-scissors tournament
+let rng = Std.Random.createRng(2024);
+let moves = ["rock", "paper", "scissors"];
+let beats = { rock: "scissors", paper: "rock", scissors: "paper" };
+let wins = [0, 0]; let ties = 0;
+for let round = 1; round <= 12; round++ {
+  let a = rng.choice(moves); let b = rng.choice(moves);
+  if a == b { ties++; }
+  else if beats[a] == b { wins[0]++; }
+  else { wins[1]++; }
+  Std.println(f"round {round}: {a} vs {b}");
+}
+Std.println(f"player 1: {wins[0]}, player 2: {wins[1]}, ties: {ties}");

@@ -1,0 +1,11 @@
+// Selection sort
+function selection(a) {
+  let arr = a.slice(0);
+  for let i = 0; i < arr.length - 1; i++ {
+    let m = i;
+    for let j = i + 1; j < arr.length; j++ { if arr[j] < arr[m] { m = j; } }
+    let t = arr[i]; arr[i] = arr[m]; arr[m] = t;
+  }
+  return arr;
+}
+Std.println(selection([64, 25, 12, 22, 11]));

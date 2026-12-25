@@ -2571,23 +2571,30 @@ namespace novac
                                       k));
         }
 
-        // Super() — calls the superclass constructor on the current 'this'
-        auto ctorIt = superCls.methods.find("constructor");
-        if (ctorIt != superCls.methods.end())
+        // Super() — calls the nearest ancestor constructor on the current 'this' (no-op if no class defines one)
         {
-            auto superCtor = ctorIt->second;
+            Val ctorOwner = superClassVal;
+            while (ctorOwner && ctorOwner.isClass() && !ctorOwner->cls->methods.count("constructor"))
+                ctorOwner = ctorOwner->cls->superClass;
             auto inst = thisVal;
-            Val ctorFn = NovaValue::makeNative(
-                [exe, superCtor, inst, superClassVal](ValVec args, std::shared_ptr<Scope> cs) -> Val
-                {
-                    exe->pendingSuperFrom = superClassVal;
-                    Val r = exe->callFunction(superCtor, args, cs, inst);
-                    exe->pendingSuperFrom = Val();
-                    return r;
-                },
-                "Super");
-
-            // Make superObj itself callable via the "call" overload
+            Val ctorFn;
+            if (ctorOwner && ctorOwner.isClass())
+            {
+                auto superCtor = ctorOwner->cls->methods.find("constructor")->second;
+                ctorFn = NovaValue::makeNative(
+                    [exe, superCtor, inst, ctorOwner](ValVec args, std::shared_ptr<Scope> cs) -> Val
+                    {
+                        exe->pendingSuperFrom = ctorOwner;
+                        Val r = exe->callFunction(superCtor, args, cs, inst);
+                        exe->pendingSuperFrom = Val();
+                        return r;
+                    },
+                    "Super");
+            }
+            else
+            {
+                ctorFn = NovaValue::makeNative([](ValVec, std::shared_ptr<Scope>) -> Val { return nova_null(); }, "Super");
+            }
             if (!superObj->overloads)
                 superObj->overloads = std::make_shared<ValMap>();
             (*superObj->overloads)["call"] = ctorFn;
@@ -5309,7 +5316,7 @@ namespace novac
 
         // `typeof undeclaredName` is "undefined", not an error
         if ((op == "typeof" || op == "istypeof") && n->operand && n->operand->kind == Node::Kind::Ref &&
-            !s->has(n->operand->name))
+            !s->get(n->operand->name)) // get() walks the whole scope chain (has() only checks the innermost scope)
             return nova_str("undefined");
         Val v = evaluate(n->operand.get(), s);
 

@@ -1,0 +1,20 @@
+// Parse URLs by hand
+function parse(url) {
+  let r = {};
+  let i = url.indexOf("://"); r.scheme = url.slice(0, i); let rest = url.slice(i + 3);
+  let q = rest.indexOf("?");
+  r.query = {};
+  if q >= 0 {
+    for let pair of rest.slice(q + 1).split("&") { let kv = pair.split("="); r.query[kv[0]] = Std.Encoding.urlDecode(kv[1] ?? ""); }
+    rest = rest.slice(0, q);
+  }
+  let s = rest.indexOf("/");
+  r.path = s >= 0 ? rest.slice(s) : "/";
+  let host = s >= 0 ? rest.slice(0, s) : rest;
+  let c = host.indexOf(":");
+  r.host = c >= 0 ? host.slice(0, c) : host;
+  r.port = c >= 0 ? Std.int(host.slice(c + 1)) : (r.scheme == "https" ? 443 : 80);
+  return r;
+}
+Std.println(Std.JSON.stringify(parse("https://example.com/a/b?x=1&name=Ann%20Lee&empty="), 2));
+Std.println(Std.JSON.stringify(parse("http://localhost:8080")));

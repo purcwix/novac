@@ -1,0 +1,13 @@
+// Euclid's algorithm
+function gcdOf(a, b) { return b == 0 ? a : gcdOf(b, a % b); }
+function lcmOf(a, b) { return a / gcdOf(a, b) * b; }
+let pairs = [[12, 18], [100, 75], [17, 5], [270, 192]];
+for let p of pairs {
+  Std.println(f"gcd({p[0]}, {p[1]}) = {gcdOf(p[0], p[1])}, lcm = {lcmOf(p[0], p[1])}");
+}
+let l = 1;
+for let i = 1; i <= 20; i++ { l = lcmOf(l, i); }
+Std.println("smallest number divisible by 1..20:", l);
+
+// Novac also has gcd/lcm as infix operators
+Std.println(12 gcd 18, 4 lcm 6);

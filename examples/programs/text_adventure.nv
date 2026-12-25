@@ -1,0 +1,29 @@
+// A scripted text adventure
+let rooms = {
+  hall: { text: "A dusty hall. Doors lead north and east.", go: { north: "library", east: "kitchen" } },
+  library: { text: "Shelves of old books. A brass key lies here.", go: { south: "hall" }, item: "key" },
+  kitchen: { text: "A cold kitchen. A locked cellar door is here.", go: { west: "hall", down: "cellar" }, locked: "cellar" },
+  cellar: { text: "Treasure! You win.", go: {} }
+};
+let here = "hall"; let bag = [];
+let script = ["look", "go east", "go down", "go west", "go north", "take", "go south", "go east", "go down"];
+for let cmd of script {
+  Std.println(">", cmd);
+  let r = rooms[here];
+  let parts = cmd.split(" ");
+  switch parts[0] {
+    case "look": Std.println(r.text); break
+    case "take":
+      if r.item != null && !bag.includes(r.item) { bag.push(r.item); Std.println("you take the", r.item); }
+      else { Std.println("nothing to take"); }
+      break
+    case "go": {
+      let dest = r.go[parts[1]];
+      if dest == null { Std.println("you can't go that way"); }
+      else if r.locked == dest && !bag.includes("key") { Std.println("the door is locked"); }
+      else { here = dest; Std.println(rooms[here].text); }
+      break
+    }
+    default: Std.println("what?")
+  }
+}

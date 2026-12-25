@@ -1,0 +1,9 @@
+// Group words that are anagrams of each other
+let words = ["listen", "silent", "enlist", "google", "gogole", "cat", "act", "tac", "dog"];
+let groups = {};
+for let w of words {
+  let key = w.split("").sort().join("");
+  if !(key in groups) { groups[key] = []; }
+  groups[key].push(w);
+}
+for let k in groups { Std.println(k, "->", groups[k].join(", ")); }

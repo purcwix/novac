@@ -1,0 +1,25 @@
+// Matrix operations by hand
+function mul(a, b) {
+  let r = [];
+  for let i = 0; i < a.length; i++ {
+    let row = [];
+    for let j = 0; j < b[0].length; j++ {
+      let s = 0;
+      for let k = 0; k < b.length; k++ { s += a[i][k] * b[k][j]; }
+      row.push(s);
+    }
+    r.push(row);
+  }
+  return r;
+}
+function transpose(m) { return m[0].map((_, j) => m.map(row => row[j])); }
+function show(m) { for let row of m { Std.println(" ", row.join("\t")); } }
+let a = [[1, 2, 3], [4, 5, 6]];
+let b = [[7, 8], [9, 10], [11, 12]];
+Std.println("A x B ="); show(mul(a, b));
+Std.println("transpose(A) ="); show(transpose(a));
+let id = [[1, 0], [0, 1]];
+Std.println("fib via matrix power:");
+let m = [[1, 1], [1, 0]]; let r = id;
+repeat 10 { r = mul(r, m); }
+Std.println(" F(10) =", r[0][1]);

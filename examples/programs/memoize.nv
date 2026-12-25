@@ -1,0 +1,16 @@
+// A reusable memoize wrapper
+function memoize(fn) {
+  let cache = {}; let hits = 0;
+  let wrapped = (n) => {
+    let k = "" + n;
+    if k in cache { hits++; return cache[k]; }
+    let v = fn(n); cache[k] = v; return v;
+  };
+  return { call: wrapped, stats: () => hits };
+}
+let calls = 0;
+let slowSquare = n => { calls++; return n * n; };
+let m = memoize(slowSquare);
+for let n of [4, 5, 4, 4, 5, 6] { Std.print(m.call(n), " "); }
+Std.println();
+Std.println("real calls:", calls, " cache hits:", m.stats());

@@ -1,0 +1,35 @@
+// A miniature Lisp interpreter
+function tok(s) {
+  let out = []; let cur = "";
+  for let ch of s {
+    if ch == "(" || ch == ")" { if cur != "" { out.push(cur); cur = ""; } out.push(ch); }
+    else if ch == " " { if cur != "" { out.push(cur); cur = ""; } }
+    else { cur += ch; }
+  }
+  if cur != "" { out.push(cur); }
+  return out;
+}
+function parse(t) {
+  let x = t.shift();
+  if x == "(" { let l = []; while t[0] != ")" { l.push(parse(t)); } t.shift(); return l; }
+  let n = Std.float(x);
+  return Std.Number.isNaN(n) ? x : n;
+}
+let env = { "+": (a, b) => a + b, "-": (a, b) => a - b, "*": (a, b) => a * b, "/": (a, b) => a / b, "<": (a, b) => a < b, "=": (a, b) => a == b };
+function ev(x, e) {
+  if typeof(x) == "number" { return x; }
+  if typeof(x) == "string" { return e[x]; }
+  if x[0] == "if" { return ev(x[1], e) ? ev(x[2], e) : ev(x[3], e); }
+  if x[0] == "define" { e[x[1]] = ev(x[2], e); return null; }
+  if x[0] == "lambda" { let ps = x[1]; let body = x[2]; return (...args) => { let ne = Std.Object.assign({}, e); for let i = 0; i < ps.length; i++ { ne[ps[i]] = args[i]; } return ev(body, ne); }; }
+  let f = ev(x[0], e); let args = x.slice(1).map(a => ev(a, e));
+  return f(...args);
+}
+function lisp(src) { return ev(parse(tok(src)), env); }
+lisp("(define sq (lambda (x) (* x x)))");
+lisp("(define fact (lambda (n) (if (< n 2) 1 (* n (fact (- n 1))))))");
+lisp("(define fib (lambda (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))))");
+Std.println("(+ 1 (* 2 3))  =>", lisp("(+ 1 (* 2 3))"));
+Std.println("(sq 12)        =>", lisp("(sq 12)"));
+Std.println("(fact 10)      =>", lisp("(fact 10)"));
+Std.println("(fib 15)       =>", lisp("(fib 15)"));

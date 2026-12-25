@@ -1,0 +1,17 @@
+// Sieve of Eratosthenes
+function sieve(n) {
+  let isPrime = [];
+  for let i = 0; i <= n; i++ { isPrime.push(true); }
+  isPrime[0] = false; isPrime[1] = false;
+  for let i = 2; i * i <= n; i++ {
+    if isPrime[i] {
+      for let j = i * i; j <= n; j += i { isPrime[j] = false; }
+    }
+  }
+  let out = [];
+  for let i = 2; i <= n; i++ { if isPrime[i] { out.push(i); } }
+  return out;
+}
+let p = sieve(100);
+Std.println(p.length, "primes below 100:");
+Std.println(p.join(" "));

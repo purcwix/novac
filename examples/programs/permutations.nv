@@ -1,0 +1,13 @@
+// All permutations by recursion
+function perms(a) {
+  if a.length <= 1 { return [a]; }
+  let out = [];
+  for let i = 0; i < a.length; i++ {
+    let rest = a.slice(0, i).concat(a.slice(i + 1));
+    for let p of perms(rest) { out.push([a[i]].concat(p)); }
+  }
+  return out;
+}
+let r = perms([1, 2, 3]);
+for let p of r { Std.println(p.join("")); }
+Std.println("perms of 5:", perms([1, 2, 3, 4, 5]).length);

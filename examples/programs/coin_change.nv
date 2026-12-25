@@ -1,0 +1,19 @@
+// Coin change: minimum coins and number of ways
+function minCoins(coins, amount) {
+  let dp = [0];
+  for let a = 1; a <= amount; a++ {
+    let best = 1e9;
+    for let c of coins { if c <= a && dp[a - c] + 1 < best { best = dp[a - c] + 1; } }
+    dp.push(best);
+  }
+  return dp[amount] >= 1e9 ? -1 : dp[amount];
+}
+function ways(coins, amount) {
+  let dp = [1];
+  for let a = 1; a <= amount; a++ { dp.push(0); }
+  for let c of coins { for let a = c; a <= amount; a++ { dp[a] += dp[a - c]; } }
+  return dp[amount];
+}
+Std.println("min coins for 63 with [1,5,10,21,25]:", minCoins([1, 5, 10, 21, 25], 63));
+Std.println("min coins for 7 with [2,4]:", minCoins([2, 4], 7));
+Std.println("ways to make 100 with [1,5,10,25,50]:", ways([1, 5, 10, 25, 50], 100));

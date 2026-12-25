@@ -1,0 +1,14 @@
+// 0/1 knapsack
+let items = [{ n: "map", w: 9, v: 150 }, { n: "compass", w: 13, v: 35 }, { n: "water", w: 153, v: 200 }, { n: "sandwich", w: 50, v: 160 },
+  { n: "glucose", w: 15, v: 60 }, { n: "tin", w: 68, v: 45 }, { n: "banana", w: 27, v: 60 }, { n: "apple", w: 39, v: 40 }];
+let cap = 200;
+let dp = [];
+for let i = 0; i <= items.length; i++ { let r = []; for let w = 0; w <= cap; w++ { r.push(0); } dp.push(r); }
+for let i = 1; i <= items.length; i++ { let it = items[i - 1]; for let w = 0; w <= cap; w++ {
+  dp[i][w] = dp[i-1][w];
+  if it.w <= w && dp[i-1][w - it.w] + it.v > dp[i][w] { dp[i][w] = dp[i-1][w - it.w] + it.v; }
+} }
+let w = cap; let chosen = [];
+for let i = items.length; i > 0; i-- { if dp[i][w] != dp[i-1][w] { chosen.push(items[i-1].n); w -= items[i-1].w; } }
+Std.println("best value:", dp[items.length][cap]);
+Std.println("take:", chosen.reverse().join(", "));

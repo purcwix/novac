@@ -1,0 +1,11 @@
+// 1-D random walk with a seeded generator
+let rng = Std.Random.createRng(99);
+let pos = 0; let lo = 0; let hi = 0;
+let trail = "";
+for let i = 0; i < 60; i++ {
+  pos += rng.bool() ? 1 : -1;
+  lo = Std.Math.min(lo, pos); hi = Std.Math.max(hi, pos);
+  trail += pos > 0 ? "+" : pos < 0 ? "-" : "0";
+}
+Std.println(trail);
+Std.println("final:", pos, "min:", lo, "max:", hi);

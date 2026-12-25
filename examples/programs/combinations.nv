@@ -1,0 +1,11 @@
+// n choose k combinations
+function combos(a, k) {
+  if k == 0 { return [[]]; }
+  if a.length < k { return []; }
+  let withFirst = combos(a.slice(1), k - 1).map(c => [a[0]].concat(c));
+  let without = combos(a.slice(1), k);
+  return withFirst.concat(without);
+}
+let c = combos(["a", "b", "c", "d"], 2);
+Std.println(c.length, "combinations:");
+for let x of c { Std.println(x.join("")); }

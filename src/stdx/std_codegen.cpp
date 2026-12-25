@@ -19,6 +19,10 @@ namespace
         std::vector<std::string> fields; // object fields, or {arity} for functions
     };
     struct EnumInfo { std::string name; std::vector<std::string> variants; };
+    struct ApiDef { const char *tpl; char ret; };
+    const ApiDef kApis[] = {
+#include "codegen_apis.inc"
+    };
 
     class Gen
     {
@@ -77,13 +81,52 @@ namespace
             return r;
         }
 
+        // ── Std API calls ───────────────────────────────────────────────────
+        std::string fillApi(const std::string &t, int d)
+        {
+            std::string out;
+            int sub = std::max(d - 1, 0);
+            for (size_t i = 0; i < t.size(); i++)
+            {
+                if (t[i] == '%' && i + 1 < t.size() && std::string("pnsao").find(t[i + 1]) != std::string::npos)
+                {
+                    char c = t[++i];
+                    if (c == 'p') out += chance(50) ? std::to_string(rnd(1, 20)) : "(Std.Math.abs(" + num(sub) + ") % 50 + 1)";
+                    else if (c == 'n') out += num(sub);
+                    else if (c == 's') out += str(sub);
+                    else if (c == 'a') out += anyVar('a')->name;
+                    else out += anyVar('o')->name;
+                }
+                else out += t[i];
+            }
+            return out;
+        }
+        bool pickApi(char ret, int d, std::string &out)
+        {
+            bool hasA = anyVar('a') != nullptr, hasO = anyVar('o') != nullptr;
+            std::vector<const ApiDef *> c;
+            for (auto &a : kApis)
+            {
+                if (a.ret != ret) continue;
+                std::string t = a.tpl;
+                if (t.find("%a") != std::string::npos && !hasA) continue;
+                if (t.find("%o") != std::string::npos && !hasO) continue;
+                c.push_back(&a);
+            }
+            if (c.empty()) return false;
+            out = fillApi(c[rng() % c.size()]->tpl, d);
+            return true;
+        }
+        static std::string wrapNum(const std::string &call) { return "(Std.Math.floor(Std.Math.abs(" + call + ")) % 1000)"; }
+        static std::string wrapArr(const std::string &call) { return "[0, 0, 0, ...(" + call + ").map(x => Std.Math.floor(Std.Math.abs(x)) % 1000)]"; }
+
         // ── expressions ─────────────────────────────────────────────────────
         std::string numLit() { return std::to_string(rnd(0, 30)); }
         std::string num(int d)
         {
             for (int tries = 0; tries < 30; tries++)
             {
-                int k = rnd(0, 13);
+                int k = rnd(0, 14);
                 if (d <= 0 && k != 5 && k != 7 && k != 2) k = rnd(0, 1);
                 switch (k)
                 {
@@ -109,6 +152,12 @@ namespace
                     for (int i = 0; i < arity; i++) s += (i ? ", " : "") + num(d - 1);
                     return s + ")";
                 }
+                case 14:
+                {
+                    std::string c;
+                    if (d > 0 && pickApi('n', d, c)) return wrapNum(c);
+                    break;
+                }
                 case 13:
                 {
                     if (!noCalls)
@@ -126,8 +175,9 @@ namespace
             static const std::vector<std::string> words = {"alpha", "beta", "gamma", "delta", "nova", "spark", "ember", "river", "stone", "cloud"};
             for (int tries = 0; tries < 30; tries++)
             {
-                switch (rnd(0, 6))
+                switch (rnd(0, 7))
                 {
+                case 7: { std::string c; if (d > 0 && pickApi('s', d, c)) return "(" + c + ")"; break; }
                 case 0:
                 case 1: return "\"" + pick(words) + "\"";
                 case 2: if (auto v = anyVar('s')) return v->name; break;
@@ -143,8 +193,9 @@ namespace
         {
             for (int tries = 0; tries < 30; tries++)
             {
-                switch (rnd(0, 6))
+                switch (rnd(0, 7))
                 {
+                case 7: { std::string c; if (d > 0 && pickApi('b', d, c)) return "(" + c + ")"; break; }
                 case 0:
                 case 1:
                 {
@@ -202,6 +253,9 @@ namespace
                 {1, 3, true, [&](int) { return declObject(); }},
                 {1, 8, hasNum, [&](int) { return assign(); }},
                 {1, 14, true, [&](int) { return println(); }},
+                {1, 16, true, [&](int) { return apiStmt(); }},
+                {4, 2, true, [&](int) { return fileRoundTrip(); }},
+                {3, 3, true, [&](int) { return collectionDemo(); }},
                 {1, 2, anyVar('a') != nullptr, [&](int) { return arrayOp(); }},
                 {1, 2, anyVar('a') != nullptr, [&](int) { return destructure(); }},
                 {1, 3, anyVar('a') != nullptr, [&](int) { return higherOrder(); }},
@@ -313,6 +367,62 @@ namespace
         {
             emit(std::string(chance(85) ? "Std.println(" : "Std.print(") + joinArgs() + ");");
             return 1;
+        }
+        int apiStmt()
+        {
+            int r = rnd(0, 9);
+            char ret = r < 3 ? 'n' : r < 5 ? 's' : r < 6 ? 'b' : r < 7 ? 'a' : 'x';
+            std::string call;
+            if (!pickApi(ret, 2, call)) return println();
+            std::string name;
+            switch (ret)
+            {
+            case 'n': name = id("n"); emit("let " + name + " = " + wrapNum(call) + ";"); declare({name, 'n', true, {}}); break;
+            case 's': name = id("s"); emit("let " + name + " = " + call + ";"); declare({name, 's', true, {}}); break;
+            case 'b': name = id("b"); emit("let " + name + " = " + call + ";"); declare({name, 'b', false, {}}); break;
+            case 'a': name = id("a"); emit("let " + name + " = " + wrapArr(call) + ";"); declare({name, 'a', true, {}}); break;
+            default:
+                if (chance(60)) emit("Std.println(" + call + ");");
+                else { name = id("x"); emit("let " + name + " = " + call + ";"); }
+            }
+            return 1;
+        }
+        int fileRoundTrip() // real file I/O in the temp dir: write, read back, append, remove
+        {
+            std::string p = id("s");
+            emit("let " + p + " = Std.FileSystem.Join(Std.FileSystem.TempDir(), \"novac_gen_" + std::to_string(counter) + ".txt\");");
+            declare({p, 's', false, {}});
+            emit("Std.FileSystem.WriteFile(" + p + ", " + str(1) + ");");
+            emit("Std.println(Std.FileSystem.ReadFile(" + p + "));");
+            emit("Std.FileSystem.Remove(" + p + ");");
+            return 4;
+        }
+        int collectionDemo()
+        {
+            std::string v = id("x");
+            switch (rnd(0, 3))
+            {
+            case 0:
+                emit("let " + v + " = Std.Collections.Stack([" + num(0) + ", " + num(0) + "]);");
+                emit(v + ".push(" + num(1) + ");");
+                emit("Std.println(" + v + ".pop(), " + v + ".size());");
+                break;
+            case 1:
+                emit("let " + v + " = Std.Collections.Queue([" + num(0) + ", " + num(0) + "]);");
+                emit(v + ".enqueue(" + num(1) + ");");
+                emit("Std.println(" + v + ".dequeue(), " + v + ".size());");
+                break;
+            case 2:
+                emit("let " + v + " = Std.Map.new();");
+                emit(v + ".set(" + str(1) + ", " + num(1) + ");");
+                emit("Std.println(" + v + ".has(" + str(0) + "), " + v + ".get(\"alpha\"));");
+                break;
+            default:
+                emit("let " + v + " = Std.Set.new([" + num(0) + ", " + num(0) + "]);");
+                emit(v + ".add(" + num(1) + ");");
+                emit("Std.println(" + v + ".has(" + num(0) + "));");
+            }
+            return 3;
         }
         int arrayOp()
         {

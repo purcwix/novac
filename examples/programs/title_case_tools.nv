@@ -1,0 +1,8 @@
+// String case conversions
+function title(s) { return s.split(" ").map(w => w.length > 0 ? w[0].toUpperCase() + w.slice(1).toLowerCase() : w).join(" "); }
+function camel(s) { let p = s.toLowerCase().split(" "); return p[0] + p.slice(1).map(w => w[0].toUpperCase() + w.slice(1)).join(""); }
+function snake(s) { return s.toLowerCase().split(" ").join("_"); }
+function kebab(s) { return s.toLowerCase().split(" ").join("-"); }
+let s = "the QUICK brown fox";
+Std.println(title(s)); Std.println(camel(s)); Std.println(snake(s)); Std.println(kebab(s));
+Std.println(s.toUpperCase());
