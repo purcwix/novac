@@ -1,4 +1,5 @@
 // Std.Numerical extras: matrices, number theory, combinatorics, statistics, numeric calculus.
+#include <numeric>
 #include "numerical_bind.h"
 
 namespace novac::nb
@@ -327,7 +328,7 @@ namespace novac::nb
             {
                 x = f(x);
                 y = f(f(y));
-                d = std::__gcd(x > y ? x - y : y - x, n);
+                d = std::gcd(x > y ? x - y : y - x, n);
             }
             if (d != n) return d;
         }
