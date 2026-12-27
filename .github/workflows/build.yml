@@ -207,6 +207,15 @@ jobs:
           Write-Host "--- build dir"
           Get-ChildItem build -File | Select-Object Name, Length | Format-Table | Out-String | Write-Host
           Write-Host "libnovac.dll.a present: $(Test-Path build\libnovac.dll.a)"
+          Write-Host "--- *.dll.a anywhere under build:"
+          Get-ChildItem build -Recurse -Filter *.dll.a -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.FullName }
+          Write-Host "--- link command"
+          Get-Content build\CMakeFiles\novac.dir\link.txt | Write-Host
+          Write-Host "--- export table of novac.exe"
+          $exp = & objdump -p build\novac.exe | Select-String -Pattern "Export Table|Ordinal Base|Number of Name Pointers|Table Size"
+          $exp | ForEach-Object { Write-Host $_.Line }
+          Write-Host "--- ld version"
+          & ld --version | Select-Object -First 1 | Write-Host
           $env:NOVAC_SOURCE = (Get-Location).Path
           .\build\novac.exe init kits --list
           .\build\novac.exe init kits sdl --verbose
