@@ -124,7 +124,7 @@ jobs:
         if: runner.os == 'Windows' && !matrix.win_arm64
         shell: pwsh
         run: |
-          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-libffi mingw-w64-x86_64-openssl"
+          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-libffi mingw-w64-x86_64-openssl mingw-w64-x86_64-SDL2 mingw-w64-x86_64-pkg-config"
 
       # ── Windows ARM64 (native clangarm64 via MSYS2) ───────────
       - name: Install MSYS2
@@ -198,6 +198,23 @@ jobs:
           $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
           cmake --build build --config Release -j4
 
+      - name: Kits smoke test (Windows MinGW)
+        if: runner.os == 'Windows' && !matrix.win_arm64
+        continue-on-error: true   # diagnostic: shows whether libnovac.dll.a exists and the SDL kit builds on Windows
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+          Write-Host "--- build dir"
+          Get-ChildItem build -File | Select-Object Name, Length | Format-Table | Out-String | Write-Host
+          Write-Host "libnovac.dll.a present: $(Test-Path build\libnovac.dll.a)"
+          $env:NOVAC_SOURCE = (Get-Location).Path
+          .\build\novac.exe init kits --list
+          .\build\novac.exe init kits sdl --verbose
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\build\novac.exe examples\kits\sdl_hello.nv --headless --frames 10
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Write-Host "SDL kit works on Windows"
+
       - name: Build (Windows ARM64)
         if: matrix.win_arm64
         shell: msys2 {0}
@@ -218,6 +235,7 @@ jobs:
           New-Item -ItemType Directory -Force dist
           Copy-Item build\novac.exe  dist\ -ErrorAction SilentlyContinue
           Copy-Item "build\nv+.exe"  dist\ -ErrorAction SilentlyContinue
+          Copy-Item build\libnovac.dll.a dist\ -ErrorAction SilentlyContinue
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
