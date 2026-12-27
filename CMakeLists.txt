@@ -115,10 +115,12 @@ set(NOVAC_SOURCES
 add_executable(novac ${NOVAC_SOURCES})
 # native kits (kits/*) are shared libraries that call back into the interpreter, so novac must export its symbols
 set_target_properties(novac PROPERTIES ENABLE_EXPORTS ON)
-if(WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    # MinGW: CMake did not emit the import library for the exe, so ask the linker directly.
+if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # MinGW (GNU ld): export the exe's symbols so kits can link against it. CMake already asks for
+    # libnovac.dll.a, but ld only writes it when something is exported.
     # --exclude-libs keeps libstdc++/openssl/ffi symbols out of the export table (PE allows at most 65535 exports).
-    target_link_options(novac PRIVATE -Wl,--export-all-symbols -Wl,--exclude-libs,ALL -Wl,--out-implib,${CMAKE_BINARY_DIR}/libnovac.dll.a)
+    # (clang/lld builds, e.g. Windows ARM64, skip this: lld has no --exclude-libs, so no kit support there.)
+    target_link_options(novac PRIVATE -Wl,--export-all-symbols -Wl,--exclude-libs,ALL)
 endif()
 
 target_include_directories(novac PRIVATE
