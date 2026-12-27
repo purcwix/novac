@@ -13,6 +13,10 @@
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 #include "vm/vm.h"
+#include <cmath>
+#ifndef M_PI   // MinGW with strict -std=c++20 does not define it
+#define M_PI 3.14159265358979323846
+#endif
 #include <algorithm>
 #include <cctype>
 #include <cmath>

@@ -74,6 +74,18 @@ static bool tryCmd(const std::string &cmd, std::string &out) {
     return runCapture(cmd, out) == 0;
 }
 
+// sdl2-config / pkg-config on Windows add flags for building an *executable* (-Dmain=SDL_main, -lmingw32, -lSDL2main,
+// -mwindows). They are wrong for a DLL kit, so drop them.
+static std::string stripExeFlags(const std::string &flags) {
+    std::istringstream in(flags);
+    std::string tok, out;
+    while (in >> tok) {
+        if (tok == "-Dmain=SDL_main" || tok == "-lmingw32" || tok == "-lSDL2main" || tok == "-mwindows") continue;
+        out += (out.empty() ? "" : " ") + tok;
+    }
+    return out;
+}
+
 static Deps sdlDeps() {
     Deps d;
     std::string o1, o2;
@@ -86,10 +98,10 @@ static Deps sdlDeps() {
         return d;
     }
     if (tryCmd("pkg-config --cflags sdl2", o1) && tryCmd("pkg-config --libs sdl2", o2)) {
-        d.cflags = trim(o1); d.libs = trim(o2); return d;
+        d.cflags = stripExeFlags(trim(o1)); d.libs = stripExeFlags(trim(o2)); return d;
     }
     if (tryCmd("sdl2-config --cflags", o1) && tryCmd("sdl2-config --libs", o2)) {
-        d.cflags = trim(o1); d.libs = trim(o2); return d;
+        d.cflags = stripExeFlags(trim(o1)); d.libs = stripExeFlags(trim(o2)); return d;
     }
 #ifdef __APPLE__
     for (const char *prefix : {"/opt/homebrew", "/usr/local"}) {
