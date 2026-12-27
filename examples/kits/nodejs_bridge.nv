@@ -1,0 +1,11 @@
+// Node.js embedded in novac (native kit, no child process).
+// Needs libnode: see kits/nodejs/build.sh
+Std.FFI.includeKit("nodejs", null, { silent: true });
+let N = Std.NodeJs;
+let console = N.eval("console");
+console.log("hello from node", 80);
+let fs = N.require("fs");
+Std.println(fs.existsSync("."));
+Std.println(N.eval("[1, 2, 3].map(x => x * 2)"));
+let p = N.eval("new Promise(r => setTimeout(() => r(42), 50))");
+Std.println("awaited:", N.await(p));

@@ -2,6 +2,7 @@
 #include "vm.h"
 #include "../stdx/std_ext.h"
 #include "../runtime/utf8.h"
+#include "../runtime/kitpath.h"
 #include <algorithm>
 #include <cctype>
 #ifndef _WIN32
@@ -10966,34 +10967,19 @@ pobj->obj->set("__getRealAst__", NovaValue::makeNative([realAst](ValVec, auto) -
                                                                   }
                                                                   else
                                                                   {
-                                                                      // 1. nova_modules/<kitName>/out/main.dll
-                                                                      fs::path nmKit = fs::current_path() / "nova_modules" / kitName / "out";
-#ifdef _WIN32
-                                                                      fs::path candidate = nmKit / "main.dll";
-#else
-                                                                      fs::path candidate = nmKit / "main.so";
-#endif
-                                                                      if (fs::exists(candidate))
-                                                                      {
-                                                                          binPath = fs::absolute(candidate).string();
-                                                                      }
+                                                                      // direct path to a library
+                                                                      if (kitName.find('/') != std::string::npos || kitName.find('\\') != std::string::npos)
+                                                                          binPath = kitName;
                                                                       else
                                                                       {
-                                                                          // 2. kits/<kitName>/out/main.dll (legacy path)
-                                                                          fs::path base = fs::path(__FILE__).parent_path();
-                                                                          fs::path legacy = base / ".." / ".." / "kits" / kitName / "out";
-#ifdef _WIN32
-                                                                          legacy /= "main.dll";
-#else
-                                                                          legacy /= "main.so";
-#endif
-                                                                          try
+                                                                          // NOVAC_KIT_PATH, ./nova_modules, ~/.novac/kits, <exe>/kits, source checkout
+                                                                          binPath = novac::kits::resolve(kitName);
+                                                                          if (binPath.empty())
                                                                           {
-                                                                              binPath = fs::absolute(legacy).string();
-                                                                          }
-                                                                          catch (...)
-                                                                          {
-                                                                              binPath = legacy.string();
+                                                                              std::string hint = novac::kits::stdName(kitName).empty()
+                                                                                                     ? ""
+                                                                                                     : " - build and install it with: novac init kits " + kitName;
+                                                                              _error("Std.FFI.includeKit: kit '" + kitName + "' not found" + hint);
                                                                           }
                                                                       }
                                                                   }
@@ -11005,6 +10991,13 @@ pobj->obj->set("__getRealAst__", NovaValue::makeNative([realAst](ValVec, auto) -
                                                                       if (it != moduleCache.end())
                                                                       {
                                                                           Val cached = globalScope->get(kitName);
+                                                                          if (!cached)
+                                                                          {
+                                                                              std::string sn = novac::kits::stdName(kitName);
+                                                                              Val stdv = globalScope->get("Std");
+                                                                              if (!sn.empty() && stdv && stdv.isObject())
+                                                                                  cached = stdv->obj->get(sn);
+                                                                          }
                                                                           if (alias && alias.isString() && cached)
                                                                               cs->setOwn(alias->sval, cached);
                                                                           return cached ? cached : nova_null();
@@ -11077,6 +11070,14 @@ pobj->obj->set("__getRealAst__", NovaValue::makeNative([realAst](ValVec, auto) -
 
                                                                   // kit registers itself under its own name on globalScope
                                                                   Val kit = globalScope->get(kitName);
+                                                                  if (!kit)
+                                                                  {
+                                                                      // stock kits install themselves under Std (Std.SDL, Std.Python, ...)
+                                                                      std::string sn = novac::kits::stdName(kitName);
+                                                                      Val stdv = globalScope->get("Std");
+                                                                      if (!sn.empty() && stdv && stdv.isObject())
+                                                                          kit = stdv->obj->get(sn);
+                                                                  }
                                                                   if (!kit)
                                                                       kit = nova_null();
 
@@ -18170,6 +18171,41 @@ HRSRC h = FindResourceA(mod, name.c_str(), resType);
                 nsv->obj->set(m.name, v);
                 std_obj->obj->inner.erase(m.flat);
             }
+        }
+
+        // ── lazy kit stubs: Std.SDL / Std.Python / Std.NodeJs load their native kit on first use ──
+        for (const std::string &kitName : novac::kits::stockKits())
+        {
+            std::string member = novac::kits::stdName(kitName);
+            Val stub = nova_obj();
+            stub->obj->set("__kit", nova_str(kitName));
+            stub->overloads = std::make_shared<ValMap>();
+            auto real = std::make_shared<Val>(Val(nullptr)); // undefined until the kit is loaded (a default Val is Nova null)
+            Val stdRef = std_obj;
+            (*stub->overloads)["prop:get"] = NovaValue::makeNative(
+                [this, kitName, member, real, stdRef](ValVec a, std::shared_ptr<Scope> cs) -> Val
+                {
+                    std::string key = a.size() > 1 ? a[1].asString() : "";
+                    if (!*real)
+                    {
+                        if (key == "__kit")
+                            return nova_str(kitName);
+                        Val ffi = stdRef->obj->get("FFI");
+                        Val inc = ffi && ffi.isObject() ? ffi->obj->get("includeKit") : Val(nullptr);
+                        if (!inc || !inc.isFunction())
+                            _error("Std." + member + ": kit loader unavailable");
+                        Val r = callFunction(inc, {nova_str(kitName)}, cs ? cs : globalScope);
+                        Val loaded = stdRef->obj->get(member);
+                        if (!loaded || !loaded.isObject() || (loaded->overloads && loaded->overloads->count("prop:get") && loaded->obj->get("__kit")))
+                            _error("Std." + member + ": the '" + kitName + "' kit did not register itself");
+                        *real = loaded;
+                    }
+                    return (*real)->obj->get(key);
+                },
+                "prop:get");
+            static std::vector<Val> keepStubsAlive; // the kit replaces Std.<member>; the stub's closure must outlive that
+            keepStubsAlive.push_back(stub);
+            std_obj->obj->set(member, stub);
         }
 
         applyNativeSigs(std_obj); // signatures for every built-in under Std

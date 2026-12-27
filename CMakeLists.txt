@@ -89,6 +89,7 @@ set(NOVAC_SOURCES
     src/runtime/scope.cpp
     src/runtime/type_registry.cpp
     src/runtime/fetch.cpp
+    src/runtime/kitpath.cpp
     src/stdx/std_ext.cpp
     src/stdx/std_crypto.cpp
     src/stdx/std_date.cpp
@@ -107,10 +108,13 @@ set(NOVAC_SOURCES
     src/cli/cli.cpp
     src/cli/cli_dump.cpp
     src/cli/cli_misc.cpp
+    src/cli/cli_kits.cpp
     bin/main.cpp
 )
 
 add_executable(novac ${NOVAC_SOURCES})
+# native kits (kits/*) are shared libraries that call back into the interpreter, so novac must export its symbols
+set_target_properties(novac PROPERTIES ENABLE_EXPORTS ON)
 
 target_include_directories(novac PRIVATE
     src
@@ -118,7 +122,7 @@ target_include_directories(novac PRIVATE
     ${PLATFORM_INCLUDE_DIRS}
 )
 
-target_compile_definitions(novac PRIVATE NOVA_HAVE_LIBFFI)
+target_compile_definitions(novac PRIVATE NOVA_HAVE_LIBFFI NOVAC_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 target_compile_definitions(novac PRIVATE NOVA_HAVE_LIBFFI UNICODE _UNICODE)
 if(WIN32)
@@ -165,6 +169,71 @@ endif()
 set_target_properties(nvplus PROPERTIES OUTPUT_NAME "nv+")
 
 # ════════════════════════════════════════════════════════════════════════════
+#  native kits (optional):  cmake --build . --target kits
+#  Same result as `novac init kits --all`, but through CMake. Each kit lands in kits/<name>/out/main.(so|dll).
+#    -DNOVAC_SDL2_INCLUDE=/path/to/SDL2/include -DNOVAC_SDL2_LIBRARY=/path/to/libSDL2.so   (manual override)
+# ════════════════════════════════════════════════════════════════════════════
+
+add_custom_target(kits COMMENT "native kits")
+
+function(novac_add_kit name)
+    add_library(novac_kit_${name} MODULE EXCLUDE_FROM_ALL kits/${name}/main.cpp)
+    target_compile_features(novac_kit_${name} PRIVATE cxx_std_20)
+    target_include_directories(novac_kit_${name} PRIVATE src kits/${name})
+    set_target_properties(novac_kit_${name} PROPERTIES
+        PREFIX "" OUTPUT_NAME main CXX_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON
+        LIBRARY_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/kits/${name}/out
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/kits/${name}/out)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(novac_kit_${name} PRIVATE -fcoroutines)
+    endif()
+    if(APPLE)
+        target_link_options(novac_kit_${name} PRIVATE -undefined dynamic_lookup)
+    elseif(WIN32)
+        target_link_libraries(novac_kit_${name} PRIVATE novac)   # novac exports its symbols (ENABLE_EXPORTS) -> import library
+    endif()
+    add_dependencies(kits novac_kit_${name})
+endfunction()
+
+# SDL (Std.SDL)
+set(NOVAC_SDL2_INCLUDE "" CACHE PATH "SDL2 include dir (contains SDL.h)")
+set(NOVAC_SDL2_LIBRARY "" CACHE FILEPATH "SDL2 library file")
+set(_novac_sdl_ok FALSE)
+if(NOVAC_SDL2_INCLUDE AND NOVAC_SDL2_LIBRARY)
+    novac_add_kit(sdl)
+    target_include_directories(novac_kit_sdl PRIVATE ${NOVAC_SDL2_INCLUDE})
+    target_link_libraries(novac_kit_sdl PRIVATE ${NOVAC_SDL2_LIBRARY})
+    set(_novac_sdl_ok TRUE)
+else()
+    find_package(SDL2 CONFIG QUIET)
+    if(TARGET SDL2::SDL2)
+        novac_add_kit(sdl)
+        target_link_libraries(novac_kit_sdl PRIVATE SDL2::SDL2)
+        set(_novac_sdl_ok TRUE)
+    else()
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(NOVAC_SDL2 QUIET IMPORTED_TARGET sdl2)
+            if(NOVAC_SDL2_FOUND)
+                novac_add_kit(sdl)
+                target_link_libraries(novac_kit_sdl PRIVATE PkgConfig::NOVAC_SDL2)
+                set(_novac_sdl_ok TRUE)
+            endif()
+        endif()
+    endif()
+endif()
+
+# Python (Std.Python)
+find_package(Python3 QUIET COMPONENTS Interpreter Development.Embed)
+if(Python3_Development.Embed_FOUND)
+    novac_add_kit(python)
+    target_link_libraries(novac_kit_python PRIVATE Python3::Python)
+    set(_novac_py_ok TRUE)
+else()
+    set(_novac_py_ok FALSE)
+endif()
+
+# ════════════════════════════════════════════════════════════════════════════
 #  install
 # ════════════════════════════════════════════════════════════════════════════
 
@@ -180,4 +249,5 @@ message(STATUS "  Platform : ${CMAKE_SYSTEM_NAME}")
 message(STATUS "  Compiler : ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 message(STATUS "  Standard : C++${CMAKE_CXX_STANDARD}")
 message(STATUS "  Targets  : novac, nv+")
+message(STATUS "  Kits     : sdl=${_novac_sdl_ok} python=${_novac_py_ok}  (build with: --target kits, or `novac init kits --all`)")
 message(STATUS "")

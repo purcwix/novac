@@ -32,7 +32,10 @@ int cmdNew     (const std::string& project, bool printCd);
 int cmdNewKit  (const std::string& dirname);
 int cmdConfig  (const std::string& action, const std::string& key, const std::vector<std::string>& value);
 int cmdInitPath(bool remove = false);
+int cmdInitKits(const std::vector<std::string>& args);
 int cmdGen     (const std::vector<std::string>& args);
+int cmdCliWrap (const std::vector<std::string>& args);
+bool readEmbeddedScript(std::string& name, std::string& src);   // true if this executable carries a script (see cli-wrap)
 void printHelp   ();
 void printVersion();
 

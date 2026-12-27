@@ -73,6 +73,15 @@ int main(int argc, char *argv[])
     for (int i = 0; i < argc; i++)
         cli.raw.push_back(argv[i]);
 
+    {   // a program built with `novac cli-wrap`: run the embedded script, every argument goes to it
+        std::string wrapName, wrapSrc;
+        if (readEmbeddedScript(wrapName, wrapSrc))
+        {
+            parseExtraArgs(args, cli);
+            return runSource(wrapSrc, wrapName, cli);
+        }
+    }
+
     if (args.empty())
     {
         return cmdRepl();
@@ -172,6 +181,9 @@ int main(int argc, char *argv[])
         }
         return cmdRun(file, cli.positional, cli);
     }
+
+    if (sub == "cli-wrap" || sub == "wrap")
+        return cmdCliWrap(rest);
 
     if (sub == "gen" || sub == "random")
         return cmdGen(rest);
@@ -278,12 +290,14 @@ int main(int argc, char *argv[])
     {
         if (rest.empty())
         {
-            std::cerr << red("Usage: novac init PATH") << "\n";
+            std::cerr << red("Usage: novac init PATH | novac init kits [--all] <kit...>") << "\n";
             return 1;
         }
+        if (rest[0] == "kits" || rest[0] == "kit")
+            return cmdInitKits(std::vector<std::string>(rest.begin() + 1, rest.end()));
         if (rest[0] == "PATH" || rest[0] == "path")
             return cmdInitPath(rest.size() > 1 && (rest[1] == "--remove" || rest[1] == "remove" || rest[1] == "--uninstall"));
-        std::cerr << red("Unknown init option: " + rest[0] + ". Use 'PATH'.") << "\n";
+        std::cerr << red("Unknown init option: " + rest[0] + ". Use 'PATH' or 'kits'.") << "\n";
         return 1;
     }
 

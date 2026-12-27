@@ -1,0 +1,32 @@
+// Python embedded in novac (native kit, no child process).
+// Build the kit once:  sh kits/python/build.sh      (needs Python dev files: python3-config)
+Std.FFI.includeKit("python", null, { silent: true });
+let Py = Std.Python;
+Std.println("running", Py.version());
+
+// evaluate expressions: plain data comes back as plain Nova values
+Std.println(Py.eval("sum(x * x for x in range(10))"));
+Std.println(Py.eval("{'name': 'novac', 'tags': ['a', 'b']}"));
+
+// import modules and call them like Nova objects
+let math = Py.import("math");
+Std.println(math.sqrt(2), math.pi, math.factorial(20));
+
+// transfer variables both ways
+Py.set("data", [3, 1, 2]);
+Py.exec("data.sort()\nsquares = [v * v for v in data]");
+Std.println(Py.get("data"), Py.get("squares"));
+
+// classes, keyword arguments and callbacks into Nova
+let sorted = Py.import("builtins").sorted;
+Std.println(sorted(["pear", "fig", "banana"], Py.kwargs({ key: s => s.length })));
+let F = Py.import("fractions").Fraction;
+Std.println(F(1, 3) + F(1, 6), F(3, 4) * 2);
+
+// live containers: mutate Python lists from Nova
+let xs = Py.ref([1, 2, 3]);
+xs.append(4); xs[0] = 100;
+Std.println(xs, Py.len(xs));
+
+// Python exceptions are catchable
+try { Py.eval("1 / 0"); } catch e { Std.println("caught:", e); }

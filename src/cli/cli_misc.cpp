@@ -1,4 +1,6 @@
 #include "cli.h"
+#include "../runtime/kitpath.h"
+#include <iterator>
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -7,6 +9,7 @@
 #include <cstdlib>
 #include <regex>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <vector>
 #if defined(__APPLE__)
@@ -415,25 +418,30 @@ int cmdConfig(const std::string& action, const std::string& key, const std::vect
 //  novac init PATH
 // ════════════════════════════════════════════════════════════════════════════
 
-static fs::path selfExeDir() {
+static fs::path selfExePathImpl() {
 #if defined(_WIN32)
     char buf[MAX_PATH];
     if (GetModuleFileNameA(NULL, buf, MAX_PATH))
-        return fs::path(buf).parent_path();
+        return fs::path(buf);
 #elif defined(__APPLE__)
     char buf[4096];
     uint32_t sz = sizeof(buf);
     if (_NSGetExecutablePath(buf, &sz) == 0) {
         std::error_code ec;
         fs::path p = fs::canonical(buf, ec);
-        return (ec ? fs::path(buf) : p).parent_path();
+        return ec ? fs::path(buf) : p;
     }
 #else
     char buf[4096];
     ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-    if (len > 0) { buf[len] = 0; return fs::path(buf).parent_path(); }
+    if (len > 0) { buf[len] = 0; return fs::path(buf); }
 #endif
-    return fs::current_path();
+    return fs::path();
+}
+
+static fs::path selfExeDir() {
+    fs::path p = selfExePathImpl();
+    return p.empty() ? fs::current_path() : p.parent_path();
 }
 
 static bool dirOnPathEnv(const fs::path& dir) {
@@ -602,8 +610,11 @@ Usage:
   novac config get [key]            Print config (or one key)
   novac config set <key> <value>    Set a config key
   novac config init                 Create novapkg.json
+  novac cli-wrap <script.nv> [-o name]  Turn a script into a standalone command-line program
   novac gen <n> [--seed S] [--run] [-o f]  Generate a random valid program with n statements
   novac init PATH [--remove]        Add (or remove) novac to your PATH (Windows/macOS/Linux)
+  novac init kits [--all] <kit..>   Compile native kits (sdl, python, nodejs) and make them importable
+                                    (--local installs to ./nova_modules, --list shows status, --remove)
 
 Package management (nv+):
   nv+ install <pkg>                 Install a package
@@ -656,6 +667,263 @@ int cmdGen(const std::vector<std::string>& args) {
         std::cout << src;
     }
     if (run) return runSource(src, "<generated>", CliArgs{});
+    return 0;
+}
+} // namespace novac::cli
+
+// ════════════════════════════════════════════════════════════════════════════
+//  novac cli-wrap <script.nv> [-o name] [--launcher]
+//  Turns a script into a standalone command-line program.
+//  Payload layout appended to a copy of the novac executable:
+//     [novac exe][name \0 source][u64 payload length (LE)]["NVCWRAP1"]
+// ════════════════════════════════════════════════════════════════════════════
+namespace novac::cli {
+static const char kWrapMagic[9]  = "NVCWRAP2";   // current: script + native kits as typed entries
+static const char kWrapMagic1[9] = "NVCWRAP1";   // legacy: [name \0 source]
+static bool g_wrapV2 = false;                     // set by readPayload: which magic was found
+
+// Returns the size of the pure novac executable (without any wrapped payload) and the payload, if present.
+static bool readPayload(const fs::path& exe, std::string* payload, uint64_t* baseSize) {
+    std::ifstream f(exe, std::ios::binary);
+    if (!f) return false;
+    f.seekg(0, std::ios::end);
+    uint64_t size = (uint64_t)f.tellg();
+    if (size < 16) { if (baseSize) *baseSize = size; return false; }
+    char tail[16];
+    f.seekg((std::streamoff)(size - 16));
+    f.read(tail, 16);
+    bool v2 = f && std::memcmp(tail + 8, kWrapMagic, 8) == 0;
+    bool v1 = f && std::memcmp(tail + 8, kWrapMagic1, 8) == 0;
+    if (!v1 && !v2) { if (baseSize) *baseSize = size; return false; }
+    g_wrapV2 = v2;
+    uint64_t len = 0;
+    for (int i = 7; i >= 0; i--) len = (len << 8) | (unsigned char)tail[i];
+    if (len > size - 16) { if (baseSize) *baseSize = size; return false; }
+    if (baseSize) *baseSize = size - 16 - len;
+    if (payload) {
+        payload->resize((size_t)len);
+        f.seekg((std::streamoff)(size - 16 - len));
+        f.read(payload->data(), (std::streamsize)len);
+        if (!f) return false;
+    }
+    return true;
+}
+
+struct WrapEntry { uint8_t type; std::string name, data; };   // type 1 = script, 2 = native kit
+
+static void putU(std::string& o, uint64_t v, int bytes) { for (int i = 0; i < bytes; i++) o += (char)((v >> (8 * i)) & 0xff); }
+static bool getU(const std::string& s, size_t& pos, int bytes, uint64_t& v) {
+    if (pos + bytes > s.size()) return false;
+    v = 0;
+    for (int i = bytes - 1; i >= 0; i--) v = (v << 8) | (unsigned char)s[pos + i];
+    pos += bytes;
+    return true;
+}
+static std::string encodeEntries(const std::vector<WrapEntry>& es) {
+    std::string o;
+    for (auto& e : es) { o += (char)e.type; putU(o, e.name.size(), 4); o += e.name; putU(o, e.data.size(), 8); o += e.data; }
+    return o;
+}
+static bool decodeEntries(const std::string& s, std::vector<WrapEntry>& out) {
+    size_t pos = 0;
+    while (pos < s.size()) {
+        WrapEntry e; e.type = (uint8_t)s[pos++];
+        uint64_t nl, dl;
+        if (!getU(s, pos, 4, nl) || pos + nl > s.size()) return false;
+        e.name = s.substr(pos, (size_t)nl); pos += (size_t)nl;
+        if (!getU(s, pos, 8, dl) || pos + dl > s.size()) return false;
+        e.data = s.substr(pos, (size_t)dl); pos += (size_t)dl;
+        out.push_back(std::move(e));
+    }
+    return true;
+}
+
+static uint64_t fnv1a(const std::string& d, uint64_t h = 1469598103934665603ULL) {
+    for (unsigned char c : d) { h ^= c; h *= 1099511628211ULL; }
+    return h;
+}
+
+// Writes the embedded kits to a cache dir and puts it first on NOVAC_KIT_PATH so Std.SDL / includeKit find them.
+static void activateEmbeddedKits(const std::vector<WrapEntry>& es) {
+    uint64_t h = 1469598103934665603ULL;
+    bool any = false;
+    for (auto& e : es) if (e.type == 2) { h = fnv1a(e.name, h); h = fnv1a(e.data, h); any = true; }
+    if (!any) return;
+    std::error_code ec;
+    fs::path base = fs::temp_directory_path(ec) / ("novac-kits-" + std::to_string(h));
+    for (auto& e : es) {
+        if (e.type != 2) continue;
+        fs::path f = base / e.name / novac::kits::binaryName();
+        if (fs::exists(f, ec) && fs::file_size(f, ec) == e.data.size()) continue;
+        fs::create_directories(f.parent_path(), ec);
+        fs::path tmp = f; tmp += ".tmp" + std::to_string(fnv1a(std::to_string((uintptr_t)&e)) % 100000);
+        { std::ofstream o(tmp, std::ios::binary | std::ios::trunc); o.write(e.data.data(), (std::streamsize)e.data.size()); }
+#if !defined(_WIN32)
+        fs::permissions(tmp, fs::perms::owner_all, fs::perm_options::add, ec);
+#endif
+        fs::rename(tmp, f, ec);   // atomic: concurrent first runs are harmless
+        if (ec) fs::remove(tmp, ec);
+    }
+    std::string value = base.string();
+    if (const char* old = std::getenv("NOVAC_KIT_PATH"); old && *old) {
+#if defined(_WIN32)
+        value += ";";
+#else
+        value += ":";
+#endif
+        value += old;
+    }
+#if defined(_WIN32)
+    _putenv_s("NOVAC_KIT_PATH", value.c_str());
+#else
+    setenv("NOVAC_KIT_PATH", value.c_str(), 1);
+#endif
+}
+
+// Called at startup: true when this executable carries an embedded script.
+bool readEmbeddedScript(std::string& name, std::string& src) {
+    fs::path exe = selfExePathImpl();
+    if (exe.empty()) return false;
+    std::string payload;
+    if (!readPayload(exe, &payload, nullptr)) return false;
+    if (!g_wrapV2) {
+        size_t z = payload.find('\0');
+        if (z == std::string::npos) return false;
+        name = payload.substr(0, z);
+        src = payload.substr(z + 1);
+        return true;
+    }
+    std::vector<WrapEntry> es;
+    if (!decodeEntries(payload, es)) return false;
+    bool found = false;
+    for (auto& e : es) if (e.type == 1 && !found) { name = e.name; src = e.data; found = true; }
+    if (!found) return false;
+    activateEmbeddedKits(es);
+    return true;
+}
+
+// Which stock kits does this source use?
+static std::vector<std::string> detectKits(const std::string& src) {
+    std::vector<std::string> r;
+    auto add = [&](const std::string& k) { if (!k.empty() && std::find(r.begin(), r.end(), k) == r.end()) r.push_back(k); };
+    for (auto& k : novac::kits::stockKits()) {
+        std::string m = novac::kits::stdName(k);
+        if (src.find("Std." + m) != std::string::npos) add(k);
+        for (const char* qte : {"\"", "'"})
+            for (const char* fn : {"includeKit(", "dinclude("})
+                if (src.find(std::string(fn) + qte + k + qte) != std::string::npos) add(k);
+    }
+    return r;
+}
+
+int cmdCliWrap(const std::vector<std::string>& args) {
+    std::string script, out, kitList; bool launcher = false, noCheck = false, noKits = false;
+    for (size_t i = 0; i < args.size(); i++) {
+        const std::string& a = args[i];
+        if ((a == "-o" || a == "--out" || a == "--name") && i + 1 < args.size()) out = args[++i];
+        else if (a == "--launcher") launcher = true;
+        else if (a == "--no-check") noCheck = true;
+        else if (a == "--no-kits") noKits = true;
+        else if (a == "--kits" && i + 1 < args.size()) kitList = args[++i];
+        else if (a.rfind("--kits=", 0) == 0) kitList = a.substr(7);
+        else if (!a.empty() && a[0] != '-' && script.empty()) script = a;
+        else { std::cerr << red("Unknown option: " + a) << "\n"; return 1; }
+    }
+    if (script.empty()) {
+        std::cerr << red("Usage: novac cli-wrap <script.nv> [-o name] [--launcher] [--no-check] [--kits a,b | --no-kits]") << "\n"
+                  << gray("  Builds a standalone executable that runs the script (a copy of novac with the script embedded).\n"
+                          "  --launcher  write a tiny shell/.cmd script that calls `novac run` instead (needs novac installed).\n"
+                          "  --kits a,b  also embed these native kits (sdl, python, nodejs); kits the script uses (Std.SDL ...) are detected automatically.\n"
+                          "  --no-kits   do not embed any kits.\n");
+        return 1;
+    }
+    if (!fs::exists(script)) { std::cerr << red("Error: File not found: " + script) << "\n"; return 1; }
+    if (!noCheck && cmdCheck({script}) != 0) {
+        std::cerr << red("Not wrapping: the script has errors (use --no-check to wrap anyway).") << "\n";
+        return 1;
+    }
+    std::string src = readFileOrExit(script);
+    if (src.find("include(") != std::string::npos || src.find("import ") != std::string::npos)
+        std::cerr << yellow("Note: only this one file is embedded; files it includes/imports must exist next to the program at run time.") << "\n";
+
+    fs::path scriptAbs = fs::absolute(script);
+    std::string stem = scriptAbs.stem().string();
+    fs::path exe = selfExePathImpl();
+    bool win =
+#if defined(_WIN32)
+        true;
+#else
+        false;
+#endif
+
+    if (launcher) {
+        fs::path dst = out.empty() ? fs::path(stem + (win ? ".cmd" : "")) : fs::path(out);
+        std::ofstream f(dst, std::ios::binary);
+        if (!f) { std::cerr << red("Cannot write " + dst.string()) << "\n"; return 1; }
+        if (win) f << "@echo off\r\n\"" << exe.string() << "\" run \"" << scriptAbs.string() << "\" %*\r\n";
+        else     f << "#!/bin/sh\nexec \"" << exe.string() << "\" run \"" << scriptAbs.string() << "\" \"$@\"\n";
+        f.close();
+#if !defined(_WIN32)
+        fs::permissions(dst, fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add);
+#endif
+        std::cout << green("wrote launcher " + dst.string()) << "\n";
+        return 0;
+    }
+
+    fs::path dst = out.empty() ? fs::path(stem) : fs::path(out);
+    if (win && dst.extension() != ".exe") dst += ".exe";
+    std::error_code ec;
+    if (fs::exists(dst, ec) && fs::equivalent(dst, exe, ec)) { std::cerr << red("Refusing to overwrite the running novac executable.") << "\n"; return 1; }
+
+    uint64_t baseSize = 0;
+    readPayload(exe, nullptr, &baseSize);   // if novac itself is a wrapped program, copy only its novac part
+    std::string base(baseSize, '\0');
+    {
+        std::ifstream in(exe, std::ios::binary);
+        if (!in) { std::cerr << red("Cannot read the novac executable: " + exe.string()) << "\n"; return 1; }
+        in.read(base.data(), (std::streamsize)baseSize);
+    }
+    std::vector<WrapEntry> entries;
+    entries.push_back({1, scriptAbs.filename().string(), src});
+    if (!noKits) {
+        std::vector<std::string> kits = detectKits(src);
+        { std::stringstream ss(kitList); std::string k; while (std::getline(ss, k, ',')) { k = std::string(k.begin(), std::find_if(k.begin(), k.end(), [](char c){ return c == ' '; })); if (!k.empty() && std::find(kits.begin(), kits.end(), k) == kits.end()) kits.push_back(k); } }
+        for (auto& k : kits) {
+            std::string bin = novac::kits::resolve(k);
+            if (bin.empty()) {
+                std::cerr << yellow("Note: kit '" + k + "' is not built here, so it is not embedded (build it with: novac init kits " + k + ").") << "\n";
+                continue;
+            }
+            std::ifstream kf(bin, std::ios::binary);
+            std::string data((std::istreambuf_iterator<char>(kf)), std::istreambuf_iterator<char>());
+            entries.push_back({2, k, std::move(data)});
+            std::cout << gray("  embedded kit: " + k + " (" + std::to_string(entries.back().data.size() / 1024) + " KB)") << "\n";
+            if (k == "sdl")    std::cout << gray("    the machine that runs the program needs the SDL2 runtime library installed") << "\n";
+            if (k == "python") std::cout << gray("    the machine that runs the program needs the same libpython installed") << "\n";
+            if (k == "nodejs") std::cout << gray("    the machine that runs the program needs libnode installed") << "\n";
+        }
+    }
+    std::string payload = encodeEntries(entries);
+    {
+        std::ofstream o(dst, std::ios::binary | std::ios::trunc);
+        if (!o) { std::cerr << red("Cannot write " + dst.string()) << "\n"; return 1; }
+        o.write(base.data(), (std::streamsize)base.size());
+        o.write(payload.data(), (std::streamsize)payload.size());
+        uint64_t len = payload.size();
+        char tail[16];
+        for (int i = 0; i < 8; i++) tail[i] = (char)((len >> (8 * i)) & 0xff);
+        std::memcpy(tail + 8, kWrapMagic, 8);
+        o.write(tail, 16);
+    }
+#if !defined(_WIN32)
+    fs::permissions(dst, fs::perms::owner_all | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add);
+#endif
+#if defined(__APPLE__)
+    // Apple Silicon refuses binaries with an invalid signature: re-sign ad hoc.
+    { std::string cmd = "codesign -s - -f \"" + dst.string() + "\" >/dev/null 2>&1"; if (std::system(cmd.c_str()) != 0) std::cerr << yellow("Note: could not ad-hoc sign the program; if macOS refuses to run it, use --launcher.") << "\n"; }
+#endif
+    std::cout << green("built " + dst.string()) << gray("  (" + std::to_string((base.size() + payload.size() + 16) / 1024) + " KB, standalone)") << "\n";
+    std::cout << gray(std::string("  run it:  ") + (win ? "" : "./") + dst.filename().string() + " [args...]") << "\n";
     return 0;
 }
 } // namespace novac::cli
