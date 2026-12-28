@@ -54,11 +54,11 @@ or `sh kits/<name>/build.sh`.
 object: `color`, `clear`, `present`, `point`, `line`, `rect`/`fillRect`, `circle`/`fillCircle`, `ellipse`/`fillEllipse`,
 `triangle`/`fillTriangle`, `polygon`/`fillPolygon`, `text(x, y, str, {color, scale})` (built-in 8x16 font),
 `loadImage` (BMP), `texture`/`updateTexture`/`image`, `pixel(x, y)`, `screenshot("x.bmp")`, `poll`/`events`,
-`keyDown`, `mouse`, and `run((dt, events) => ..., {fps})` (presents every frame; return `false` or close the window to stop).
+`keyDown` (by physical key position, so it is layout independent), `mouse`, `captureMouse(true)` (relative mouse mode for mouse-look; motion events then carry `dx`/`dy`), and `run((dt, events) => ..., {fps})` (presents every frame; return `false` or close the window to stop).
 Namespace helpers: `ticks`, `delay`, `beep(freq, ms)`, `playWav`, `clipboard`, `message`, `displays`, `push(event)`.
 Colours: `"red"`, `"#rrggbb"`, `"#rrggbbaa"`, `r, g, b[, a]` or `[r, g, b, a]`.
 `{headless: true}` (or env `NOVAC_SDL_HEADLESS=1`) renders in software with no display - useful for CI and tests.
-Examples: `examples/kits/sdl_*.nv`.
+Examples: `examples/kits/sdl_*.nv` - including `sdl_voxel.nv`, a small Minecraft-like block game (walk, jump, fly, break/place blocks).
 
 ### Python / Node bridges
 

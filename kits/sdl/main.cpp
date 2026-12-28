@@ -166,6 +166,15 @@ namespace
         return n;
     }
 
+    // layout-independent name of the physical key: the key in the "W" position of a US keyboard is always "w",
+    // whatever is printed on it (so AZERTY/QWERTZ/Dvorak players get the same WASD cluster)
+    std::string codeName(SDL_Scancode sc)
+    {
+        std::string n = SDL_GetScancodeName(sc);
+        if (n.size() == 1) n[0] = (char)std::tolower((unsigned char)n[0]);
+        return n;
+    }
+
     Val eventToNova(const SDL_Event &e, Win *w)
     {
         Val o = nova_obj();
@@ -185,7 +194,7 @@ namespace
             break;
         case SDL_KEYDOWN:
         case SDL_KEYUP:
-            set("type", nova_str("key")); set("key", nova_str(keyName(e.key.keysym.sym)));
+            set("type", nova_str("key")); set("key", nova_str(keyName(e.key.keysym.sym))); set("code", nova_str(codeName(e.key.keysym.scancode)));
             set("down", nova_bool(e.type == SDL_KEYDOWN)); set("repeat", nova_bool(e.key.repeat != 0));
             set("shift", nova_bool(e.key.keysym.mod & KMOD_SHIFT)); set("ctrl", nova_bool(e.key.keysym.mod & KMOD_CTRL));
             set("alt", nova_bool(e.key.keysym.mod & KMOD_ALT));
@@ -574,6 +583,11 @@ namespace
         M("title", [w](ValVec a) -> Val { w->need(); if (!a.empty()) SDL_SetWindowTitle(w->win, a[0].asString().c_str()); return nova_str(SDL_GetWindowTitle(w->win)); });
         M("setSize", [w](ValVec a) -> Val { w->need(); SDL_SetWindowSize(w->win, inum(a, 0, 640), inum(a, 1, 480)); return nova_null(); });
         M("fullscreen", [w](ValVec a) -> Val { w->need(); SDL_SetWindowFullscreen(w->win, !a.empty() && a[0].asBool() ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0); return nova_null(); });
+        M("captureMouse", [](ValVec a) -> Val // relative mouse mode for mouse-look: motion events then carry dx/dy without hitting the window edge
+          {
+            bool on = !a.empty() && a[0].asBool();
+            SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE);
+            return nova_bool(SDL_GetRelativeMouseMode() == SDL_TRUE); });
         M("showCursor", [](ValVec a) -> Val { SDL_ShowCursor(!a.empty() && a[0].asBool() ? SDL_ENABLE : SDL_DISABLE); return nova_null(); });
         M("textInput", [](ValVec a) -> Val { if (!a.empty() && a[0].asBool()) SDL_StartTextInput(); else SDL_StopTextInput(); return nova_null(); });
         M("isOpen", [w](ValVec) -> Val { return nova_bool(w->ren != nullptr && !w->quit); });
