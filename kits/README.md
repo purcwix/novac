@@ -58,7 +58,7 @@ object: `color`, `clear`, `present`, `point`, `line`, `rect`/`fillRect`, `circle
 Namespace helpers: `ticks`, `delay`, `beep(freq, ms)`, `playWav`, `clipboard`, `message`, `displays`, `push(event)`.
 Colours: `"red"`, `"#rrggbb"`, `"#rrggbbaa"`, `r, g, b[, a]` or `[r, g, b, a]`.
 `{headless: true}` (or env `NOVAC_SDL_HEADLESS=1`) renders in software with no display - useful for CI and tests.
-Examples: `examples/kits/sdl_*.nv` - including `sdl_voxel.nv`, a small Minecraft-like block game (walk, jump, fly, break/place blocks).
+Examples: `examples/sdl/sdl_*.nv` - including `sdl_voxel.nv`, a small Minecraft-like block game (walk, jump, fly, break/place blocks).
 
 ### Python / Node bridges
 

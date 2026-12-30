@@ -1,0 +1,127 @@
+// Maze generator (depth-first) and solver (breadth-first), both animated. Space makes a new maze.
+//   novac examples/kits/sdl_maze.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let CELL = 20;
+let COLS = 38;
+let ROWS = 24;
+let win = S.window("maze", COLS * CELL, ROWS * CELL + 24, { headless: headless });
+let rng = Std.Random.createRng(Cli.options["seed"] != null ? Std.int(Cli.options["seed"]) : 17);
+// walls[i] bit flags: 1 = top, 2 = right, 4 = bottom, 8 = left
+let walls = [];
+let seen = [];
+let stack = [];
+let phase = 0;          // 0 generating, 1 solving, 2 done
+let queue = [];
+let qhead = 0;
+let prev = [];
+let path = [];
+let frame = 0;
+
+function newMaze() {
+    walls = Std.Array.fill(COLS * ROWS, 15);
+    seen = Std.Array.fill(COLS * ROWS, false);
+    seen[0] = true;
+    stack = [0];
+    phase = 0;
+    path = [];
+}
+newMaze();
+
+function carve() {
+    if stack.length == 0 { phase = 1; startSolve(); return null; }
+    let cur = stack[stack.length - 1];
+    let cx = cur % COLS;
+    let cy = Std.Math.floor(cur / COLS);
+    let opts = [];
+    if cy > 0 && !seen[cur - COLS] { opts.push(0); }
+    if cx < COLS - 1 && !seen[cur + 1] { opts.push(1); }
+    if cy < ROWS - 1 && !seen[cur + COLS] { opts.push(2); }
+    if cx > 0 && !seen[cur - 1] { opts.push(3); }
+    if opts.length == 0 { stack.pop(); return null; }
+    let d = rng.choice(opts);
+    let nxt = d == 0 ? cur - COLS : (d == 1 ? cur + 1 : (d == 2 ? cur + COLS : cur - 1));
+    let bit = [1, 2, 4, 8][d];
+    let opp = [4, 8, 1, 2][d];
+    walls[cur] = walls[cur] - bit;
+    walls[nxt] = walls[nxt] - opp;
+    seen[nxt] = true;
+    stack.push(nxt);
+}
+
+function startSolve() {
+    prev = Std.Array.fill(COLS * ROWS, -2);
+    prev[0] = -1;
+    queue = [0];
+    qhead = 0;
+}
+
+function solveStep() {
+    if qhead >= queue.length { phase = 2; return null; }
+    let cur = queue[qhead];
+    qhead++;
+    if cur == COLS * ROWS - 1 {
+        let p = cur;
+        path = [];
+        while p != -1 { path.push(p); p = prev[p]; }
+        phase = 2;
+        S.beep(880, 150);
+        return null;
+    }
+    let w = walls[cur];
+    let cand = [];
+    if (w & 1) == 0 { cand.push(cur - COLS); }
+    if (w & 2) == 0 { cand.push(cur + 1); }
+    if (w & 4) == 0 { cand.push(cur + COLS); }
+    if (w & 8) == 0 { cand.push(cur - 1); }
+    for let n of cand {
+        if prev[n] == -2 { prev[n] = cur; queue.push(n); }
+    }
+}
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down {
+            if e.key == "Escape" { return false; }
+            if e.key == "Space" { newMaze(); }
+        }
+    }
+    for let k = 0; k < 12; k++ {
+        if phase == 0 { carve(); } else if phase == 1 { solveStep(); }
+    }
+    win.clear("#0e1117");
+    // visited cells
+    if phase >= 1 {
+        win.color("#26406a");
+        for let i = 0; i < queue.length; i++ {
+            if i < qhead { win.fillRect((queue[i] % COLS) * CELL + 2, Std.Math.floor(queue[i] / COLS) * CELL + 2, CELL - 4, CELL - 4); }
+        }
+    }
+    if phase == 0 && stack.length > 0 {
+        let c = stack[stack.length - 1];
+        win.color("#ffcc33");
+        win.fillRect((c % COLS) * CELL + 3, Std.Math.floor(c / COLS) * CELL + 3, CELL - 6, CELL - 6);
+    }
+    win.color("#ff6a5a");
+    for let p of path { win.fillRect((p % COLS) * CELL + 6, Std.Math.floor(p / COLS) * CELL + 6, CELL - 12, CELL - 12); }
+    win.color("#d8dcff");
+    for let i = 0; i < COLS * ROWS; i++ {
+        let x = (i % COLS) * CELL;
+        let y = Std.Math.floor(i / COLS) * CELL;
+        let w = walls[i];
+        if (w & 1) != 0 { win.line(x, y, x + CELL, y); }
+        if (w & 2) != 0 { win.line(x + CELL, y, x + CELL, y + CELL); }
+        if (w & 4) != 0 { win.line(x, y + CELL, x + CELL, y + CELL); }
+        if (w & 8) != 0 { win.line(x, y, x, y + CELL); }
+    }
+    win.color("white");
+    win.text(6, ROWS * CELL + 4, phase == 0 ? "carving..." : (phase == 1 ? "solving (breadth-first)..." : "solved in " + path.length + " steps   Space: new maze"));
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 60 });

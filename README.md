@@ -49,4 +49,4 @@ novac init kits sdl         # compile + install Std.SDL (graphics/input/audio vi
 novac init kits --all       # everything that builds here;  --list shows status,  --local installs to ./nova_modules
 ```
 
-After that `Std.SDL`, `Std.Python`, `Std.NodeJs` load themselves on first use. Details in `kits/README.md`; examples in `examples/kits/`.
+After that `Std.SDL`, `Std.Python`, `Std.NodeJs` load themselves on first use. Details in `kits/README.md`; examples in `examples/kits/` and in `examples/sdl/`.
