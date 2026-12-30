@@ -1,0 +1,144 @@
+// Minesweeper. Left click reveals, right click flags, R restarts.
+//   novac examples/kits/sdl_minesweeper.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let COLS = 16;
+let ROWS = 12;
+let CELL = 32;
+let MINES = 30;
+let win = S.window("minesweeper", COLS * CELL, ROWS * CELL + 40, { headless: headless });
+let rng = Std.Random.createRng(Cli.options["seed"] != null ? Std.int(Cli.options["seed"]) : 99);
+let mine = [];
+let shown = [];
+let flag = [];
+let state = 0;      // 0 first click pending, 1 playing, 2 lost, 3 won
+let startTime = 0;
+let endTime = 0;
+let frame = 0;
+let numCol = ["", "#4d7cff", "#2fb344", "#ff4d4d", "#6b3fd6", "#c4552b", "#1fb5b5", "#222222", "#777777"];
+
+function reset() {
+    mine = Std.Array.fill(COLS * ROWS, false);
+    shown = Std.Array.fill(COLS * ROWS, false);
+    flag = Std.Array.fill(COLS * ROWS, false);
+    state = 0;
+}
+reset();
+
+function neighbors(i) {
+    let out = [];
+    let x = i % COLS;
+    let y = Std.Math.floor(i / COLS);
+    for let dy = -1; dy <= 1; dy++ {
+        for let dx = -1; dx <= 1; dx++ {
+            if dx == 0 && dy == 0 { continue; }
+            let nx = x + dx;
+            let ny = y + dy;
+            if nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS { out.push(ny * COLS + nx); }
+        }
+    }
+    return out;
+}
+
+function count(i) {
+    let n = 0;
+    for let j of neighbors(i) { if mine[j] { n++; } }
+    return n;
+}
+
+function placeMines(safe) {
+    let placed = 0;
+    while placed < MINES {
+        let i = rng.int(0, COLS * ROWS - 1);
+        let near = i == safe;
+        for let j of neighbors(safe) { if j == i { near = true; } }
+        if !mine[i] && !near { mine[i] = true; placed++; }
+    }
+}
+
+function reveal(i) {
+    let todo = [i];
+    while todo.length > 0 {
+        let c = todo.pop();
+        if shown[c] || flag[c] { continue; }
+        shown[c] = true;
+        if count(c) == 0 && !mine[c] {
+            for let n of neighbors(c) { if !shown[n] { todo.push(n); } }
+        }
+    }
+}
+
+function checkWin() {
+    for let i = 0; i < COLS * ROWS; i++ { if !mine[i] && !shown[i] { return null; } }
+    state = 3;
+    endTime = S.ticks();
+    S.beep(880, 250);
+}
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down {
+            if e.key == "Escape" { return false; }
+            if e.key == "r" { reset(); }
+        }
+        if e.type == "click" && e.down && e.y < ROWS * CELL && (state == 0 || state == 1) {
+            let i = Std.Math.floor(e.y / CELL) * COLS + Std.Math.floor(e.x / CELL);
+            if e.button == 3 || e.button == "right" {
+                if !shown[i] { flag[i] = !flag[i]; }
+            } else if !flag[i] {
+                if state == 0 { placeMines(i); state = 1; startTime = S.ticks(); }
+                if mine[i] {
+                    state = 2;
+                    endTime = S.ticks();
+                    for let k = 0; k < COLS * ROWS; k++ { if mine[k] { shown[k] = true; } }
+                    S.beep(90, 400);
+                } else {
+                    reveal(i);
+                    checkWin();
+                }
+            }
+        }
+    }
+    win.clear("#2b2f3a");
+    for let i = 0; i < COLS * ROWS; i++ {
+        let x = (i % COLS) * CELL;
+        let y = Std.Math.floor(i / COLS) * CELL;
+        if shown[i] {
+            win.color(mine[i] ? "#ff5a4d" : "#d9dce6");
+            win.fillRect(x + 1, y + 1, CELL - 2, CELL - 2);
+            if mine[i] {
+                win.color("black");
+                win.fillCircle(x + CELL / 2, y + CELL / 2, 7);
+            } else {
+                let n = count(i);
+                if n > 0 { win.text(x + 12, y + 8, "" + n, { color: numCol[n] }); }
+            }
+        } else {
+            win.color("#8a93b0");
+            win.fillRect(x + 1, y + 1, CELL - 2, CELL - 2);
+            win.color("#aab3d0");
+            win.fillRect(x + 1, y + 1, CELL - 2, 3);
+            if flag[i] {
+                win.color("#ff4d4d");
+                win.fillTriangle(x + 10, y + 8, x + 24, y + 14, x + 10, y + 20);
+                win.color("black");
+                win.fillRect(x + 10, y + 8, 2, 18);
+            }
+        }
+    }
+    let flags = 0;
+    for let f of flag { if f { flags++; } }
+    let t = 0;
+    if state == 1 { t = Std.Math.floor((S.ticks() - startTime) / 1000); }
+    if state >= 2 { t = Std.Math.floor((endTime - startTime) / 1000); }
+    win.color("white");
+    win.text(10, ROWS * CELL + 12, "mines " + (MINES - flags) + "   time " + t + (state == 2 ? "   BOOM - R" : (state == 3 ? "   cleared! - R" : "")));
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 30 });

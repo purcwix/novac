@@ -76,3 +76,12 @@ Node extras: `N.await(promise)`, `N.run()`, `N.new(Class, ...args)`.
 | python | tested (3.13) | untested | untested |
 | nodejs | compiles against Node 22 headers, never linked/run | untested | untested |
 | `novac init kits`, autoload, cli-wrap embedding | tested | untested | untested |
+
+
+### Textures and fullscreen (SDL kit additions)
+
+- `win.atlas(tileSize, tilesPerRow, pixels[, {fog:[r,g,b]}])` uploads a tile atlas (`pixels` are `0xAARRGGBB` numbers; a plain `0` is transparent). `win.fog(r,g,b)` re-blends the fogged copies when the sky colour changes.
+- `win.texQuad(coords12, tile, fog, shade, alpha, focal, cx, cy)` draws a perspective-correct textured quad from four camera-space corners (clipped at the near plane); `win.tileQuad(tile, pts8, shade, alpha)` and `win.tile(tile, x, y, size, {shade, alpha})` draw flat tiles for UI.
+- `win.logicalSize(w, h)` renders at a fixed size and scales to the window, so `win.fullscreen(true)` and resizable windows just work. `win.isFullscreen()` reports the state.
+
+`examples/kits/sdl_voxel.nv` (novacraft) uses all of these; rebuild the kit with `novac init kits sdl` after updating.

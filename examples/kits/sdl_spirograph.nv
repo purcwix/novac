@@ -1,0 +1,75 @@
+// Toy solar system with trails. Up/Down speeds time up or down.
+//   novac examples/kits/sdl_solar.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let PI = 3.14159265358979;
+let W = 760;
+let H = 560;
+let win = S.window("solar system", W, H, { headless: headless });
+let cx = W / 2;
+let cy = H / 2;
+let planets = [
+    { name: "Mercury", r: 50, size: 3, per: 2.4, col: "#b8b8b8", a: 0.5, moons: 0 },
+    { name: "Venus", r: 78, size: 5, per: 6.1, col: "#e8c27a", a: 2.0, moons: 0 },
+    { name: "Earth", r: 112, size: 6, per: 10, col: "#4f9dff", a: 4.0, moons: 1 },
+    { name: "Mars", r: 148, size: 4, per: 18.8, col: "#e0603a", a: 1.2, moons: 0 },
+    { name: "Jupiter", r: 205, size: 13, per: 118, col: "#d9a46c", a: 5.0, moons: 3 },
+    { name: "Saturn", r: 255, size: 11, per: 294, col: "#e5cf8d", a: 3.3, moons: 0, ring: true },
+    { name: "Uranus", r: 295, size: 8, per: 840, col: "#8fe3e3", a: 0.9, moons: 0 },
+    { name: "Neptune", r: 330, size: 8, per: 1650, col: "#4f6fff", a: 2.7, moons: 0 }
+];
+let speed = 1.5;
+let t = 0;
+let frame = 0;
+let rng = Std.Random.createRng(2);
+let stars = [];
+for let i = 0; i < 120; i++ { stars.push([rng.int(0, W), rng.int(0, H), rng.int(60, 200)]); }
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down {
+            if e.key == "Escape" { return false; }
+            if e.key == "Up" { speed *= 1.5; }
+            if e.key == "Down" { speed /= 1.5; }
+        }
+    }
+    t += dt * speed;
+    win.clear("#05060d");
+    for let s of stars { win.color(s[2], s[2], s[2], 255); win.point(s[0], s[1]); }
+    // orbits
+    for let p of planets {
+        win.color("#ffffff14");
+        win.circle(cx, cy * 0.9 + (cy * 0.1), p.r * 0.97);
+    }
+    // sun
+    win.color("#ffb02e55");
+    win.fillCircle(cx, cy, 30);
+    win.color("#ffd34d");
+    win.fillCircle(cx, cy, 22);
+    for let p of planets {
+        let a = p.a + t * 2 * PI / p.per;
+        let x = cx + Std.Math.cos(a) * p.r;
+        let y = cy + Std.Math.sin(a) * p.r * 0.96;
+        if p.ring {
+            win.color("#e5cf8d99");
+            win.ellipse(x, y, p.size * 2.2, p.size * 0.8);
+        }
+        win.color(p.col);
+        win.fillCircle(x, y, p.size);
+        for let m = 0; m < p.moons; m++ {
+            let ma = t * 9 + m * 2.1;
+            win.color("#cccccc");
+            win.fillCircle(x + Std.Math.cos(ma) * (p.size + 7 + m * 4), y + Std.Math.sin(ma) * (p.size + 7 + m * 4), 1.6);
+        }
+    }
+    win.color("white");
+    win.text(10, 10, "time x" + Std.Math.floor(speed * 100) / 100 + "  (Up/Down)");
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 60 });

@@ -1,0 +1,57 @@
+// 3D starfield: fly through space. Mouse steers the vanishing point, Up/Down change speed.
+//   novac examples/kits/sdl_starfield.nv        (Esc quits)
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let W = 800;
+let H = 500;
+let win = S.window("starfield", W, H, { headless: headless });
+let rng = Std.Random.createRng(3);
+let N = 260;
+let stars = [];
+for let i = 0; i < N; i++ {
+    stars.push({ x: rng.float(-1, 1), y: rng.float(-1, 1), z: rng.float(0.05, 1) });
+}
+let speed = 0.35;
+let cx = W / 2;
+let cy = H / 2;
+let frame = 0;
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down {
+            if e.key == "Escape" { return false; }
+            if e.key == "Up" { speed = Std.Math.min(2, speed + 0.1); }
+            if e.key == "Down" { speed = Std.Math.max(0, speed - 0.1); }
+        }
+        if e.type == "mouse" { cx = e.x; cy = e.y; }
+    }
+    win.clear("black");
+    for let s of stars {
+        let pz = s.z;
+        s.z -= speed * dt;
+        if s.z <= 0.02 {
+            s.x = rng.float(-1, 1);
+            s.y = rng.float(-1, 1);
+            s.z = 1;
+            pz = 1;
+        }
+        let sx = cx + s.x / s.z * W * 0.3;
+        let sy = cy + s.y / s.z * W * 0.3;
+        let px = cx + s.x / pz * W * 0.3;
+        let py = cy + s.y / pz * W * 0.3;
+        let b = Std.Math.floor(120 + 135 * (1 - s.z));
+        win.color(b, b, 255, 255);
+        win.line(px, py, sx, sy);
+        if s.z < 0.5 { win.fillCircle(sx, sy, 1.5); }
+    }
+    win.color("white");
+    win.text(10, 10, "speed " + Std.Math.floor(speed * 100) + "   (Up/Down, move mouse to steer)");
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 60 });

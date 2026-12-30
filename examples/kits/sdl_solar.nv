@@ -1,0 +1,104 @@
+// Wolfenstein-style raycaster. W/S move, A/D strafe, Left/Right turn, Esc quits.
+//   novac examples/kits/sdl_raycaster.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let W = 640;
+let H = 400;
+let win = S.window("raycaster", W, H, { headless: headless });
+let MAP = [
+    "1111111111111111",
+    "1000000000000001",
+    "1022200000033001",
+    "1000000000000001",
+    "1000011100000001",
+    "1000010000000001",
+    "1000010000222001",
+    "1000000000000001",
+    "1033000001000001",
+    "1000000001000001",
+    "1000022001000301",
+    "1000000000000001",
+    "1000000000000001",
+    "1111111111111111"
+];
+let MW = 16;
+let MH = 14;
+let px = 2.5;
+let py = 3.5;
+let ang = 0.0;
+let FOV = 1.05;
+let STRIP = 4;
+let wallCol = { "1": [200, 90, 80], "2": [90, 170, 220], "3": [220, 190, 90] };
+let frame = 0;
+
+function cell(x, y) {
+    let ix = Std.Math.floor(x);
+    let iy = Std.Math.floor(y);
+    if ix < 0 || iy < 0 || ix >= MW || iy >= MH { return "1"; }
+    return MAP[iy].substring(ix, ix + 1);
+}
+
+function tryMove(nx, ny) {
+    if cell(nx, py) == "0" { px = nx; }
+    if cell(px, ny) == "0" { py = ny; }
+}
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down && e.key == "Escape" { return false; }
+    }
+    if win.keyDown("Left") { ang -= 2 * dt; }
+    if win.keyDown("Right") { ang += 2 * dt; }
+    let fx = Std.Math.cos(ang);
+    let fy = Std.Math.sin(ang);
+    let sp = 3 * dt;
+    if win.keyDown("w") { tryMove(px + fx * sp, py + fy * sp); }
+    if win.keyDown("s") { tryMove(px - fx * sp, py - fy * sp); }
+    if win.keyDown("a") { tryMove(px + fy * sp, py - fx * sp); }
+    if win.keyDown("d") { tryMove(px - fy * sp, py + fx * sp); }
+
+    win.color("#262a3a");
+    win.fillRect(0, 0, W, H / 2);
+    win.color("#3b3b3b");
+    win.fillRect(0, H / 2, W, H / 2);
+
+    for let sx = 0; sx < W; sx += STRIP {
+        let ra = ang - FOV / 2 + FOV * sx / W;
+        let dx = Std.Math.cos(ra);
+        let dy = Std.Math.sin(ra);
+        // march in small steps (simple, not DDA, so it reads easily)
+        let dist = 0.05;
+        let hit = "0";
+        while dist < 20 {
+            hit = cell(px + dx * dist, py + dy * dist);
+            if hit != "0" { break; }
+            dist += 0.04;
+        }
+        let corrected = dist * Std.Math.cos(ra - ang);
+        let h = Std.Math.min(H, H / corrected * 0.9);
+        let shade = Std.Math.max(0.15, 1 - dist / 12);
+        let col = wallCol[hit];
+        if col != null {
+            win.color(Std.Math.floor(col[0] * shade), Std.Math.floor(col[1] * shade), Std.Math.floor(col[2] * shade), 255);
+            win.fillRect(sx, (H - h) / 2, STRIP, h);
+        }
+    }
+    // minimap
+    for let y = 0; y < MH; y++ {
+        for let x = 0; x < MW; x++ {
+            win.color(cell(x, y) == "0" ? "#00000080" : "#ffffffa0");
+            win.fillRect(8 + x * 6, 8 + y * 6, 6, 6);
+        }
+    }
+    win.color("red");
+    win.fillCircle(8 + px * 6, 8 + py * 6, 2);
+    win.line(8 + px * 6, 8 + py * 6, 8 + (px + fx) * 6, 8 + (py + fy) * 6);
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 30 });

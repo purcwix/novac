@@ -1,0 +1,102 @@
+// Breakout. Mouse or Left/Right moves the paddle, Space launches the ball, R restarts.
+//   novac examples/kits/sdl_breakout.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let W = 640;
+let H = 480;
+let win = S.window("breakout", W, H, { headless: headless });
+let COLS = 12;
+let ROWS = 6;
+let BW = 48;
+let BH = 18;
+let colors = ["#ff4d4d", "#ff9f40", "#ffd94d", "#5fdc6f", "#4dc9ff", "#9d7bff"];
+let bricks = [];
+let px = W / 2;
+let PW = 90;
+let bx = 0;
+let by = 0;
+let bvx = 0;
+let bvy = 0;
+let stuck = true;
+let lives = 3;
+let score = 0;
+let frame = 0;
+
+function reset() {
+    bricks = [];
+    for let r = 0; r < ROWS; r++ {
+        for let c = 0; c < COLS; c++ { bricks.push({ x: 32 + c * (BW + 2), y: 50 + r * (BH + 2), alive: true, r: r }); }
+    }
+    lives = 3;
+    score = 0;
+    stuck = true;
+}
+reset();
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "mouse" { px = e.x; }
+        if e.type == "key" && e.down {
+            if e.key == "Escape" { return false; }
+            if e.key == "Space" && stuck { stuck = false; bvx = 170; bvy = -280; }
+            if e.key == "r" { reset(); }
+        }
+        if e.type == "click" && e.down && stuck { stuck = false; bvx = 170; bvy = -280; }
+    }
+    if win.keyDown("Left") { px -= 420 * dt; }
+    if win.keyDown("Right") { px += 420 * dt; }
+    px = Std.Math.max(PW / 2, Std.Math.min(W - PW / 2, px));
+    let py = H - 30;
+
+    if stuck {
+        bx = px;
+        by = py - 12;
+    } else {
+        bx += bvx * dt;
+        by += bvy * dt;
+        if bx < 6 { bx = 6; bvx = Std.Math.abs(bvx); }
+        if bx > W - 6 { bx = W - 6; bvx = -Std.Math.abs(bvx); }
+        if by < 6 { by = 6; bvy = Std.Math.abs(bvy); }
+        if bvy > 0 && by > py - 14 && by < py && Std.Math.abs(bx - px) < PW / 2 + 6 {
+            bvy = -Std.Math.abs(bvy);
+            bvx = (bx - px) * 5;
+            S.beep(420, 30);
+        }
+        for let b of bricks {
+            if b.alive && bx > b.x - 4 && bx < b.x + BW + 4 && by > b.y - 4 && by < b.y + BH + 4 {
+                b.alive = false;
+                bvy = -bvy;
+                score += 10 * (ROWS - b.r);
+                S.beep(600 + b.r * 80, 30);
+                break;
+            }
+        }
+        if by > H + 10 {
+            lives--;
+            stuck = true;
+            S.beep(150, 200);
+            if lives <= 0 { reset(); }
+        }
+    }
+
+    win.clear("#0d1020");
+    for let b of bricks {
+        if b.alive {
+            win.color(colors[b.r]);
+            win.fillRect(b.x, b.y, BW, BH);
+        }
+    }
+    win.color("white");
+    win.fillRect(px - PW / 2, py, PW, 10);
+    win.fillCircle(bx, by, 6);
+    win.text(10, 10, "score " + score + "   lives " + lives);
+    if stuck { win.text(W / 2 - 100, H / 2 + 60, "Space / click to launch", { color: "#aab" }); }
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 60 });

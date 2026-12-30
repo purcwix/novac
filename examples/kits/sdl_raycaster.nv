@@ -1,0 +1,43 @@
+// Classic demoscene plasma on a coarse grid (the interpreter is not a GPU, so cells are 8x8 pixels).
+//   novac examples/kits/sdl_plasma.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let PI = 3.14159265358979;
+let CELL = 10;
+let GW = 64;
+let GH = 40;
+let win = S.window("plasma", GW * CELL, GH * CELL, { headless: headless });
+// precomputed palette
+let pal = [];
+for let i = 0; i < 256; i++ {
+    let a = i / 256 * 2 * PI;
+    pal.push([Std.Math.floor(128 + 127 * Std.Math.sin(a)), Std.Math.floor(128 + 127 * Std.Math.sin(a + 2.1)), Std.Math.floor(128 + 127 * Std.Math.sin(a + 4.2))]);
+}
+let t = 0;
+let frame = 0;
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down && e.key == "Escape" { return false; }
+    }
+    t += dt;
+    for let y = 0; y < GH; y++ {
+        for let x = 0; x < GW; x++ {
+            let v = Std.Math.sin(x * 0.2 + t * 1.3)
+                  + Std.Math.sin(y * 0.27 - t * 0.9)
+                  + Std.Math.sin((x + y) * 0.13 + t)
+                  + Std.Math.sin(Std.Math.sqrt((x - 32) * (x - 32) + (y - 20) * (y - 20)) * 0.25 - t * 1.7);
+            let c = pal[Std.Math.floor((v + 4) / 8 * 255) % 256];
+            win.color(c[0], c[1], c[2], 255);
+            win.fillRect(x * CELL, y * CELL, CELL, CELL);
+        }
+    }
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 30 });

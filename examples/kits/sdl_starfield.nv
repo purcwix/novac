@@ -1,0 +1,137 @@
+// Sorting algorithm visualizer. Keys 1-4 pick bubble / insertion / selection / quick sort, Space reshuffles.
+//   novac examples/kits/sdl_sorting.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let W = 800;
+let H = 460;
+let N = 100;
+let win = S.window("sorting", W, H, { headless: headless });
+let rng = Std.Random.createRng(13);
+let a = [];
+let algo = 0;
+let names = ["bubble sort", "insertion sort", "selection sort", "quick sort"];
+let i = 0;
+let j = 0;
+let minI = 0;
+let done = false;
+let stack = [];
+let cmps = 0;
+let hi1 = -1;
+let hi2 = -1;
+let frame = 0;
+
+function shuffle() {
+    a = [];
+    for let k = 0; k < N; k++ { a.push(k + 1); }
+    rng.shuffle(a);
+    i = 0;
+    j = 0;
+    minI = 0;
+    done = false;
+    cmps = 0;
+    stack = [[0, N - 1]];
+    hi1 = -1;
+    hi2 = -1;
+}
+shuffle();
+
+function swap(x, y) { let t = a[x]; a[x] = a[y]; a[y] = t; }
+
+// each call does one small unit of work
+function stepSort() {
+    if done { return null; }
+    if algo == 0 {
+        if j < N - 1 - i {
+            cmps++;
+            hi1 = j;
+            hi2 = j + 1;
+            if a[j] > a[j + 1] { swap(j, j + 1); }
+            j++;
+        } else {
+            j = 0;
+            i++;
+            if i >= N - 1 { done = true; }
+        }
+    } else if algo == 1 {
+        if i == 0 { i = 1; j = 1; }
+        if i >= N { done = true; return null; }
+        cmps++;
+        hi1 = j;
+        hi2 = j - 1;
+        if j > 0 && a[j - 1] > a[j] { swap(j - 1, j); j--; } else { i++; j = i; }
+    } else if algo == 2 {
+        if i >= N - 1 { done = true; return null; }
+        if j == 0 || j <= i { j = i + 1; minI = i; }
+        cmps++;
+        hi1 = j;
+        hi2 = minI;
+        if a[j] < a[minI] { minI = j; }
+        j++;
+        if j >= N { swap(i, minI); i++; j = 0; }
+    } else {
+        // quick sort with an explicit stack: partition one element at a time
+        if stack.length == 0 && i == 0 && j == 0 { done = true; return null; }
+        if j == 0 && i == 0 {
+            let r = stack.pop();
+            if r[0] >= r[1] { if stack.length == 0 { done = true; } return null; }
+            qlo = r[0];
+            qhi = r[1];
+            qi = qlo - 1;
+            qj = qlo;
+            qpiv = a[qhi];
+            i = 1;
+            j = 1;
+        }
+        if qj < qhi {
+            cmps++;
+            hi1 = qj;
+            hi2 = qhi;
+            if a[qj] < qpiv { qi++; swap(qi, qj); }
+            qj++;
+        } else {
+            swap(qi + 1, qhi);
+            let p = qi + 1;
+            stack.push([qlo, p - 1]);
+            stack.push([p + 1, qhi]);
+            i = 0;
+            j = 0;
+        }
+    }
+}
+let qlo = 0;
+let qhi = 0;
+let qi = 0;
+let qj = 0;
+let qpiv = 0;
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down {
+            if e.key == "Escape" { return false; }
+            if e.key == "1" { algo = 0; shuffle(); }
+            if e.key == "2" { algo = 1; shuffle(); }
+            if e.key == "3" { algo = 2; shuffle(); }
+            if e.key == "4" { algo = 3; shuffle(); }
+            if e.key == "Space" { shuffle(); }
+        }
+    }
+    for let k = 0; k < 6; k++ { stepSort(); }
+
+    win.clear("#0d0f14");
+    let bw = W / N;
+    for let k = 0; k < N; k++ {
+        let h = a[k] / N * (H - 60);
+        win.color(done ? "#5fdc7a" : (k == hi1 || k == hi2 ? "#ff5f5f" : "#6a8dff"));
+        win.fillRect(k * bw, H - h, bw - 1, h);
+    }
+    win.color("white");
+    win.text(10, 8, names[algo] + "   comparisons " + cmps + (done ? "   sorted!" : "") + "    keys: 1-4 algorithm, Space shuffle");
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 60 });

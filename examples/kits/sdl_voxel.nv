@@ -1,1169 +1,164 @@
-// novacraft - a small Minecraft-like voxel game, written in Novac on top of Std.SDL.
-//
-//   novac init kits sdl                   (once)
-//   novac examples/kits/sdl_voxel.nv
-//
-// Start menu: pick a world (or create one with a name and an optional seed), Play, Delete, Quit.
-// Worlds are saved in  ~/.novac/novacraft/worlds/  (a save holds the seed, your position and every block you changed).
-//
-// Controls
-//   W A S D        walk            Space   jump (or fly up)       F   toggle fly mode (Shift / Ctrl = down)
-//   mouse          look (click the window to capture the mouse)    arrow keys   look too
-//   left click     break block     right click   place block
-//   1-6 / wheel    choose block    - / =    view distance (turns auto-adjust off)
-//   Esc            pause menu (resume / save / save and quit to the menu)
-//   All keys are bound by position on the keyboard, not by letter: on an AZERTY keyboard the WASD cluster is ZQSD,
-//   the number row works without Shift, and so on.
-//
-// How it works: Novac is an interpreter, so there is no per-pixel work. The world is streamed in 16x16 chunks around
-// the player (terrain is generated from the seed, a few columns per frame) into a fixed wrap-around window, only blocks
-// that touch air are meshed into per-column lists, and every visible face is projected to a polygon and handed to SDL's
-// native fillPolygon, drawn back to front (painter's algorithm). The view distance adapts to keep the game smooth.
-//
-// Testing without a window (flags):  --headless --frames N --shot out.bmp
-//   --demo            scripted camera that flies forward over fresh terrain (tests chunk streaming)
-//   --world NAME      skip the menu: load the world called NAME, or create it (with --seed N)
-//   --dir PATH        use a different save folder        --save   save when --frames ends       --view N   fixed view radius
-
+// Tetris. Left/Right move, Up rotates, Down soft-drops, Space hard-drops, R restarts.
+//   novac examples/kits/sdl_tetris.nv
 let S = Std.SDL;
-let FS = Std.FileSystem;
 let headless = Cli.flags["headless"] == true;
-let demo = Cli.flags["demo"] == true;
 let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
 let shot = Cli.options["shot"];
-let forceView = Cli.options["view"] != null ? Std.int(Cli.options["view"]) : 0;
-let optWorld = Cli.options["world"];
-let optSeed = Cli.options["seed"];
-let saveAtEnd = Cli.flags["save"] == true;
-let saveDir = Cli.options["dir"] != null ? Cli.options["dir"] : FS.Join(FS.HomeDir(), ".novac", "novacraft", "worlds");
 
-let SW = 800;
-let SH = 500;
-let CS = 16;                 // chunk size (columns)
-let HH = 20;                 // world height
-let WC = 8;                  // chunks in the wrap-around window (per axis)
-let WCOL = WC * CS;          // window width in columns
-let A = HH * WCOL;           // index stride of one x step
-let BASE = 65536;            // world coordinates start here so they are always positive (and a multiple of WCOL)
-let NEAR = 0.12;
-let FOCAL = 330;
-let SKY = [135, 190, 235];
-let quitGame = false;
-
-// ── blocks ─────────────────────────────────────────────────────────────────────────────────
-// 1 grass, 2 dirt, 3 stone, 4 sand, 5 wood, 6 leaves, 7 planks
-let TOPC = [[0,0,0], [96,170,60], [134,96,67], [128,128,132], [219,207,142], [150,116,70], [58,140,50], [178,140,84]];
-let SIDEC = [[0,0,0], [118,96,66], [134,96,67], [128,128,132], [219,207,142], [112,84,52], [58,140,50], [178,140,84]];
-let BNAMES = ["", "grass", "dirt", "stone", "sand", "wood", "leaves", "planks"];
-let HOTBAR = [1, 2, 3, 5, 6, 7];
-let SHADE = [1.0, 0.8, 0.66, 0.5];   // top, x-side, z-side, bottom
-
-function hx(n) {
-    let d = "0123456789abcdef";
-    let v = Std.Math.floor(n);
-    if v < 0 { v = 0; }
-    if v > 255 { v = 255; }
-    return d[Std.Math.floor(v / 16)] + d[v % 16];
-}
-function mix(c, shade, fog) {
-    let r = c[0] * shade;
-    let g = c[1] * shade;
-    let b = c[2] * shade;
-    let f = fog / 8;
-    return "#" + hx(r + (SKY[0] - r) * f) + hx(g + (SKY[1] - g) * f) + hx(b + (SKY[2] - b) * f);
-}
-let COL = [];   // COL[block * 32 + face * 8 + fog]
-for let b = 0; b < 8; b++ {
-    for let face = 0; face < 4; face++ {
-        for let fog = 0; fog < 8; fog++ {
-            let base = face == 0 ? TOPC[b] : SIDEC[b];
-            if face == 3 && b == 1 { base = TOPC[2]; }
-            COL.push(mix(base, SHADE[face], fog));
-        }
-    }
-}
-
-// ── world storage: a wrap-around window of WC x WC chunks ──────────────────────────────────
-let seed = 1;
-let blocks = Std.Array.fill(WCOL * WCOL * HH, 0);
-let ground = Std.Array.fill(WCOL * WCOL, 0);    // terrain height per column
-let topH = Std.Array.fill(WCOL * WCOL, 0);      // highest non-air block per column
-let cols = [];                                  // per column: ascending y of blocks that touch air (the mesh)
-for let i = 0; i < WCOL * WCOL; i++ { cols.push([]); }
-let chCX = Std.Array.fill(WC * WC, -1);
-let chCZ = Std.Array.fill(WC * WC, -1);
-let chState = Std.Array.fill(WC * WC, 0);       // 0 empty, 1 generating, 2 generated, 3 meshing, 4 ready
-let chProg = Std.Array.fill(WC * WC, 0);
-let chEd = Std.Array.fill(WC * WC, false);      // chunk has player edits
-let chFull = Std.Array.fill(WC * WC, false);    // mesh this chunk with a full scan (it or a neighbour has edits)
-let chLat = Std.Array.fill(WC * WC, null);
-let edits = {};                                 // "cx,cz" -> { "x,y,z": block }   (absolute coordinates)
-let RING = [];
-for let dx = -3; dx <= 3; dx++ { for let dz = -3; dz <= 3; dz++ { RING.push([dx, dz]); } }
-RING.sort((a, b) => (a[0] * a[0] + a[1] * a[1]) - (b[0] * b[0] + b[1] * b[1]));
-let lastPcx = -999;
-let lastPcz = -999;
-let settled = false;
-
-function solid(x, y, z) {
-    if y < 0 { return true; }
-    if y >= HH { return false; }
-    return blocks[((x % WCOL) * HH + y) * WCOL + z % WCOL] != 0;
-}
-function surfaceY(x, z) {
-    let ix = x % WCOL;
-    let iz = z % WCOL;
-    let y = HH - 1;
-    while y > 0 && blocks[(ix * HH + y) * WCOL + iz] == 0 { y--; }
-    return y + 1;
-}
-
-// deterministic hash -> 0..1 (exact in doubles, so every machine generates the same world)
-function hash3(a, b, s) {
-    let h = (a * 92821 + b * 68917 + s * 1234567 + 12345) % 2147483647;
-    h = (h * 48271) % 2147483647;
-    h = (h * 48271) % 2147483647;
-    h = (h * 48271) % 2147483647;
-    return h / 2147483647;
-}
-function makeLat(cx, cz, sp, salt) {
-    let bx = cx * CS;
-    let bz = cz * CS;
-    let i0 = Std.Math.floor(bx / sp);
-    let j0 = Std.Math.floor(bz / sp);
-    let i1 = Std.Math.floor((bx + CS - 1) / sp) + 1;
-    let j1 = Std.Math.floor((bz + CS - 1) / sp) + 1;
-    let vals = [];
-    for let i = i0; i <= i1; i++ { for let j = j0; j <= j1; j++ { vals.push(hash3(i, j, seed + salt)); } }
-    return { i0: i0, j0: j0, nj: j1 - j0 + 1, sp: sp, vals: vals };
-}
-function sampleLat(L, x, z) {
-    let gx = x / L.sp;
-    let gz = z / L.sp;
-    let i = Std.Math.floor(gx);
-    let j = Std.Math.floor(gz);
-    let fx2 = gx - i;
-    let fz2 = gz - j;
-    fx2 = fx2 * fx2 * (3 - 2 * fx2);
-    fz2 = fz2 * fz2 * (3 - 2 * fz2);
-    let vals = L.vals;
-    let k = (i - L.i0) * L.nj + (j - L.j0);
-    let a = vals[k];
-    let b = vals[k + L.nj];
-    let c = vals[k + 1];
-    let d = vals[k + L.nj + 1];
-    return a + (b - a) * fx2 + (c - a) * fz2 + (a - b - c + d) * fx2 * fz2;
-}
-
-function genColumn(cx, cz, c, L1, L2) {
-    let lx = Std.Math.floor(c / 16);
-    let lz = c % 16;
-    let x = cx * CS + lx;
-    let z = cz * CS + lz;
-    let n = sampleLat(L1, x, z) * 0.62 + sampleLat(L2, x, z) * 0.38;
-    n = (n - 0.5) * 1.7 + 0.5;
-    if n < 0 { n = 0; }
-    if n > 0.999 { n = 0.999; }
-    let tp = 3 + Std.Math.floor(n * 10);
-    let ix = x % WCOL;
-    let iz = z % WCOL;
-    let bi = ix * A + iz;
-    let sandy = tp <= 5;
-    for let y = 0; y < HH; y++ {
-        let t = 0;
-        if y <= tp {
-            t = 3;
-            if y == tp { t = sandy ? 4 : 1; }
-            else if y >= tp - 2 { t = sandy ? 4 : 2; }
-        }
-        blocks[bi] = t;
-        bi += WCOL;
-    }
-    ground[ix * WCOL + iz] = tp;
-    topH[ix * WCOL + iz] = tp;
-}
-
-function finishGen(slot) {
-    let cx = chCX[slot];
-    let cz = chCZ[slot];
-    // trees (kept 3 blocks away from chunk borders, so a tree never crosses into another chunk)
-    for let k = 0; k < 3; k++ {
-        if hash3(cx * 7 + k, cz * 13 + k * 5, seed + 777) > 0.5 { continue; }
-        let tx = cx * CS + 3 + Std.Math.floor(hash3(cx * 3 + k, cz * 5 + 1, seed + 101) * 10);
-        let tz = cz * CS + 3 + Std.Math.floor(hash3(cx * 5 + 2, cz * 3 + k, seed + 202) * 10);
-        let ix = tx % WCOL;
-        let iz = tz % WCOL;
-        let ty = ground[ix * WCOL + iz];
-        if blocks[ix * A + ty * WCOL + iz] != 1 || ty + 7 >= HH { continue; }
-        for let h = 1; h <= 4; h++ { blocks[ix * A + (ty + h) * WCOL + iz] = 5; }
-        for let dy = 3; dy <= 5; dy++ {
-            let r = dy == 5 ? 1 : 2;
-            for let dx = -r; dx <= r; dx++ {
-                for let dz = -r; dz <= r; dz++ {
-                    if dx == 0 && dz == 0 && dy <= 4 { continue; }
-                    if r == 2 && Std.Math.abs(dx) == 2 && Std.Math.abs(dz) == 2 { continue; }
-                    let jx = (tx + dx) % WCOL;
-                    let jz = (tz + dz) % WCOL;
-                    let cell = jx * A + (ty + dy) * WCOL + jz;
-                    if blocks[cell] == 0 { blocks[cell] = 6; }
-                    if ty + dy > topH[jx * WCOL + jz] { topH[jx * WCOL + jz] = ty + dy; }
-                }
-            }
-        }
-        if ty + 4 > topH[ix * WCOL + iz] { topH[ix * WCOL + iz] = ty + 4; }
-    }
-    // the player's edits
-    let ed = edits[cx + "," + cz];
-    if ed != null {
-        for let key of ed.keys() {
-            let p = key.split(",");
-            let x = Std.int(p[0]);
-            let y = Std.int(p[1]);
-            let z = Std.int(p[2]);
-            let t = ed[key];
-            blocks[(x % WCOL) * A + y * WCOL + z % WCOL] = t;
-            let ci = (x % WCOL) * WCOL + z % WCOL;
-            if t != 0 && y > topH[ci] { topH[ci] = y; }
-        }
-    }
-    chState[slot] = 2;
-}
-
-function rebuildCol(x, z, lo, hi) {
-    let ix = x % WCOL;
-    let iz = z % WCOL;
-    let ixp = (x + 1) % WCOL;
-    let ixm = (x + WCOL - 1) % WCOL;
-    let izp = (z + 1) % WCOL;
-    let izm = (z + WCOL - 1) % WCOL;
-    let cb = ix * A + iz;
-    let nxp = ixp * A + iz;
-    let nxm = ixm * A + iz;
-    let nzp = ix * A + izp;
-    let nzm = ix * A + izm;
-    let arr = [];
-    for let y = lo; y <= hi; y++ {
-        let o = y * WCOL;
-        if blocks[cb + o] != 0 {
-            if y + 1 >= HH || blocks[cb + o + WCOL] == 0 || (y > 0 && blocks[cb + o - WCOL] == 0) || blocks[nxp + o] == 0 || blocks[nxm + o] == 0 || blocks[nzp + o] == 0 || blocks[nzm + o] == 0 {
-                arr.push(y);
-            }
-        }
-    }
-    cols[ix * WCOL + iz] = arr;
-}
-function meshColumn(cx, cz, c, full) {
-    let x = cx * CS + Std.Math.floor(c / 16);
-    let z = cz * CS + c % 16;
-    if full { rebuildCol(x, z, 0, HH - 1); return null; }
-    let ix = x % WCOL;
-    let iz = z % WCOL;
-    // cells below the lowest neighbouring ground level are buried in solid blocks: only scan from there up
-    let lo = ground[ix * WCOL + iz];
-    let g = ground[((x + 1) % WCOL) * WCOL + iz];
-    if g < lo { lo = g; }
-    g = ground[((x + WCOL - 1) % WCOL) * WCOL + iz];
-    if g < lo { lo = g; }
-    g = ground[ix * WCOL + (z + 1) % WCOL];
-    if g < lo { lo = g; }
-    g = ground[ix * WCOL + (z + WCOL - 1) % WCOL];
-    if g < lo { lo = g; }
-    rebuildCol(x, z, lo, topH[ix * WCOL + iz]);
-}
-
-function slotOf(cx, cz) { return (cx % WC) * WC + cz % WC; }
-function assignChunk(slot, cx, cz) {
-    chCX[slot] = cx;
-    chCZ[slot] = cz;
-    chState[slot] = 1;
-    chProg[slot] = 0;
-    chLat[slot] = [makeLat(cx, cz, 40, 11), makeLat(cx, cz, 14, 29)];
-    chEd[slot] = edits[cx + "," + cz] != null;
-    for let lx = 0; lx < CS; lx++ {
-        let ix = (cx * CS + lx) % WCOL;
-        for let lz = 0; lz < CS; lz++ { cols[ix * WCOL + (cz * CS + lz) % WCOL] = []; }
-    }
-}
-function genWork(slot, tEnd) {
-    let cx = chCX[slot];
-    let cz = chCZ[slot];
-    let L1 = chLat[slot][0];
-    let L2 = chLat[slot][1];
-    let c = chProg[slot];
-    while c < 256 {
-        for let q = 0; q < 8 && c < 256; q++ { genColumn(cx, cz, c, L1, L2); c++; }
-        if S.ticks() >= tEnd { break; }
-    }
-    chProg[slot] = c;
-    if c >= 256 { finishGen(slot); return true; }
-    return false;
-}
-// -1: a neighbour is not generated yet, 0: ready, 1: ready but some chunk nearby has edits (full scan)
-function neighboursReady(cx, cz) {
-    let anyEdit = false;
-    for let dx = -1; dx <= 1; dx++ {
-        for let dz = -1; dz <= 1; dz++ {
-            let s = slotOf(cx + dx, cz + dz);
-            if chCX[s] != cx + dx || chCZ[s] != cz + dz || chState[s] < 2 { return -1; }
-            if chEd[s] { anyEdit = true; }
-        }
-    }
-    return anyEdit ? 1 : 0;
-}
-function meshWork(slot, tEnd) {
-    let cx = chCX[slot];
-    let cz = chCZ[slot];
-    let full = chFull[slot];
-    let c = chProg[slot];
-    while c < 256 {
-        for let q = 0; q < 8 && c < 256; q++ { meshColumn(cx, cz, c, full); c++; }
-        if S.ticks() >= tEnd { break; }
-    }
-    chProg[slot] = c;
-    if c >= 256 { chState[slot] = 4; return true; }
-    return false;
-}
-
-// loads / generates / meshes chunks around the player, spending at most `budget` ms
-function streamChunks(budget) {
-    let pcx = Std.Math.floor(fx / CS);
-    let pcz = Std.Math.floor(fz / CS);
-    if pcx != lastPcx || pcz != lastPcz { lastPcx = pcx; lastPcz = pcz; settled = false; }
-    if settled { return null; }
-    let t0 = S.ticks();
-    let busy = false;
-    let tGen = t0 + budget * 0.6;
-    for let off of RING {
-        let cx = pcx + off[0];
-        let cz = pcz + off[1];
-        let slot = slotOf(cx, cz);
-        if chCX[slot] != cx || chCZ[slot] != cz { assignChunk(slot, cx, cz); }
-        if chState[slot] == 1 {
-            busy = true;
-            if !genWork(slot, tGen) { break; }
-        }
-    }
-    let tEnd = t0 + budget;
-    for let off of RING {
-        if Std.Math.abs(off[0]) > 2 || Std.Math.abs(off[1]) > 2 { continue; }
-        let cx = pcx + off[0];
-        let cz = pcz + off[1];
-        let slot = slotOf(cx, cz);
-        if chCX[slot] != cx || chCZ[slot] != cz { busy = true; continue; }
-        if chState[slot] == 2 {
-            let nr = neighboursReady(cx, cz);
-            if nr < 0 { busy = true; continue; }
-            chFull[slot] = nr == 1;
-            chState[slot] = 3;
-            chProg[slot] = 0;
-        }
-        if chState[slot] == 3 {
-            busy = true;
-            if !meshWork(slot, tEnd) { break; }
-        }
-    }
-    if !busy { settled = true; }
-}
-// 0..1: how much of the area around the player is ready (radius-2 generated + radius-1 meshed)
-function loadProgress() {
-    let pcx = Std.Math.floor(fx / CS);
-    let pcz = Std.Math.floor(fz / CS);
-    let n = 0;
-    for let dx = -2; dx <= 2; dx++ {
-        for let dz = -2; dz <= 2; dz++ {
-            let s = slotOf(pcx + dx, pcz + dz);
-            if chCX[s] == pcx + dx && chCZ[s] == pcz + dz {
-                if chState[s] >= 2 { n++; }
-                if Std.Math.abs(dx) <= 1 && Std.Math.abs(dz) <= 1 && chState[s] == 4 { n++; }
-            }
-        }
-    }
-    return n / 34;
-}
-function playerChunkReady() {
-    let pcx = Std.Math.floor(fx / CS);
-    let pcz = Std.Math.floor(fz / CS);
-    let s = slotOf(pcx, pcz);
-    return chState[s] == 4 && chCX[s] == pcx && chCZ[s] == pcz;
-}
-
-// player edits: block placed/broken -> remembered for saving, columns re-meshed
-function setBlock(x, y, z, t) {
-    if y < 1 || y >= HH { return false; }
-    let ix = x % WCOL;
-    let iz = z % WCOL;
-    blocks[ix * A + y * WCOL + iz] = t;
-    if t != 0 && y > topH[ix * WCOL + iz] { topH[ix * WCOL + iz] = y; }
-    let ck = Std.Math.floor(x / CS) + "," + Std.Math.floor(z / CS);
-    if edits[ck] == null { edits[ck] = {}; }
-    edits[ck][x + "," + y + "," + z] = t;
-    chEd[slotOf(Std.Math.floor(x / CS), Std.Math.floor(z / CS))] = true;
-    rebuildCol(x, z, 0, HH - 1);
-    rebuildCol(x + 1, z, 0, HH - 1);
-    rebuildCol(x - 1, z, 0, HH - 1);
-    rebuildCol(x, z + 1, 0, HH - 1);
-    rebuildCol(x, z - 1, 0, HH - 1);
-    return true;
-}
-
-// ── player ─────────────────────────────────────────────────────────────────────────────────
-let fx = BASE + 8.5;
-let fy = 30;
-let fz = BASE + 8.5;
-let vy = 0;
-let yaw = 0.7;
-let pitch = -0.25;
-let onGround = false;
-let fly = false;
-let sel = 0;
-let EYE = 1.62;
-
-function hits(nx, ny, nz) {
-    for let ax = -0.3; ax <= 0.31; ax += 0.6 {
-        for let az = -0.3; az <= 0.31; az += 0.6 {
-            if solid(Std.Math.floor(nx + ax), Std.Math.floor(ny + 0.02), Std.Math.floor(nz + az)) { return true; }
-            if solid(Std.Math.floor(nx + ax), Std.Math.floor(ny + 0.95), Std.Math.floor(nz + az)) { return true; }
-            if solid(Std.Math.floor(nx + ax), Std.Math.floor(ny + 1.74), Std.Math.floor(nz + az)) { return true; }
-        }
-    }
-    return false;
-}
-function movePlayer(dt, wx, wz, up) {
-    if !playerChunkReady() { return null; }   // the ground under you is still being generated: hold still
-    let speed = fly ? 9.5 : 4.4;
-    let mx = wx * speed * dt;
-    let mz = wz * speed * dt;
-    if !hits(fx + mx, fy, fz) { fx += mx; }
-    if !hits(fx, fy, fz + mz) { fz += mz; }
-    if fly {
-        let my = up * 7 * dt;
-        if !hits(fx, fy + my, fz) { fy += my; }
-        vy = 0;
-        onGround = false;
-    } else {
-        vy -= 26 * dt;
-        if vy < -40 { vy = -40; }
-        let ny = fy + vy * dt;
-        if hits(fx, ny, fz) {
-            if vy < 0 { onGround = true; } else { onGround = false; }
-            vy = 0;
-        } else {
-            fy = ny;
-            onGround = false;
-        }
-        if up > 0 && onGround { vy = 8.3; onGround = false; }
-    }
-    if fy < -10 { fy = surfaceY(Std.Math.floor(fx), Std.Math.floor(fz)) + 0.02; vy = 0; }
-}
-
-// ── camera / rendering ─────────────────────────────────────────────────────────────────────
-let VW = 28;
-let VH = HH + 1;
-let VN = VW * VH * VW;
-let vStamp = Std.Array.fill(VN, 0);
-let vCX = Std.Array.fill(VN, 0);
-let vCY = Std.Array.fill(VN, 0);
-let vCZ = Std.Array.fill(VN, 0);
-let vSX = Std.Array.fill(VN, 0);
-let vSY = Std.Array.fill(VN, 0);
-let stamp = 0;
-let sinY = 0; let cosY = 1; let sinP = 0; let cosP = 1;
-let ex = 0; let ey = 0; let ez = 0;   // eye position
-let ox = 0; let oz = 0;               // origin of the per-frame vertex cache
-let facesDrawn = 0;
-
-function vtx(ix, iy, iz) {
-    let k = ((ix - ox) * VH + iy) * VW + (iz - oz);
-    if vStamp[k] != stamp {
-        vStamp[k] = stamp;
-        let dx = ix - ex;
-        let dy = iy - ey;
-        let dz = iz - ez;
-        let xc = dx * cosY - dz * sinY;
-        let zf = dx * sinY + dz * cosY;
-        let yc = dy * cosP - zf * sinP;
-        let zc = zf * cosP + dy * sinP;
-        vCX[k] = xc; vCY[k] = yc; vCZ[k] = zc;
-        if zc > NEAR {
-            vSX[k] = SW / 2 + FOCAL * xc / zc;
-            vSY[k] = SH / 2 - FOCAL * yc / zc;
-        }
-    }
-    return k;
-}
-
-// projects a quad given by 4 vertex indices; clips against the near plane when needed
-function quadPoints(k0, k1, k2, k3) {
-    let z0 = vCZ[k0]; let z1 = vCZ[k1]; let z2 = vCZ[k2]; let z3 = vCZ[k3];
-    if z0 > NEAR && z1 > NEAR && z2 > NEAR && z3 > NEAR {
-        let x0 = vSX[k0]; let x1 = vSX[k1]; let x2 = vSX[k2]; let x3 = vSX[k3];
-        if (x0 < 0 && x1 < 0 && x2 < 0 && x3 < 0) || (x0 > SW && x1 > SW && x2 > SW && x3 > SW) { return null; }
-        let y0 = vSY[k0]; let y1 = vSY[k1]; let y2 = vSY[k2]; let y3 = vSY[k3];
-        if (y0 < 0 && y1 < 0 && y2 < 0 && y3 < 0) || (y0 > SH && y1 > SH && y2 > SH && y3 > SH) { return null; }
-        return [[x0, y0], [x1, y1], [x2, y2], [x3, y3]];
-    }
-    if z0 <= NEAR && z1 <= NEAR && z2 <= NEAR && z3 <= NEAR { return null; }
-    let ks = [k0, k1, k2, k3];
-    let out = [];
-    for let i = 0; i < 4; i++ {
-        let a = ks[i];
-        let b = ks[(i + 1) % 4];
-        let za = vCZ[a];
-        let zb = vCZ[b];
-        if za > NEAR { out.push([SW / 2 + FOCAL * vCX[a] / za, SH / 2 - FOCAL * vCY[a] / za]); }
-        if (za > NEAR) != (zb > NEAR) {
-            let t = (NEAR - za) / (zb - za);
-            let xc = vCX[a] + (vCX[b] - vCX[a]) * t;
-            let yc = vCY[a] + (vCY[b] - vCY[a]) * t;
-            out.push([SW / 2 + FOCAL * xc / NEAR, SH / 2 - FOCAL * yc / NEAR]);
-        }
-    }
-    return out.length >= 3 ? out : null;
-}
-
-let win = null;
-let R = 7;           // view radius in blocks
-let invR2 = 1 / 49;
-
-function drawFace(b, face, fog, pts) {
-    win.color(COL[b * 32 + face * 8 + fog]);
-    win.fillPolygon(pts);
-    if fog < 5 {
-        win.color("#00000038");
-        win.polygon(pts, true);
-    }
-    facesDrawn++;
-}
-
-function setCamera() {
-    ex = fx; ey = fy + EYE; ez = fz;
-    sinY = Std.Math.sin(yaw); cosY = Std.Math.cos(yaw);
-    sinP = Std.Math.sin(pitch); cosP = Std.Math.cos(pitch);
-}
-
-function renderWorld() {
-    stamp++;
-    facesDrawn = 0;
-    setCamera();
-    let cx = Std.Math.floor(ex);
-    let cz = Std.Math.floor(ez);
-    let eyi = Std.Math.floor(ey);
-    ox = cx - 13;
-    oz = cz - 13;
-    // far -> near on each axis
-    let xs = [];
-    for let x = cx - R; x < cx; x++ { xs.push(x); }
-    for let x = cx + R; x > cx; x-- { xs.push(x); }
-    xs.push(cx);
-    let zs = [];
-    for let z = cz - R; z < cz; z++ { zs.push(z); }
-    for let z = cz + R; z > cz; z-- { zs.push(z); }
-    zs.push(cz);
-    for let x of xs {
-        let ddx = x + 0.5 - ex;
-        let ix = x % WCOL;
-        let ixp = (x + 1) % WCOL;
-        let ixm = (x + WCOL - 1) % WCOL;
-        for let z of zs {
-            let ddz = z + 0.5 - ez;
-            let d2 = ddx * ddx + ddz * ddz;
-            if d2 > R * R { continue; }
-            let iz = z % WCOL;
-            let ys = cols[ix * WCOL + iz];
-            let n = ys.length;
-            if n == 0 { continue; }
-            let fog = Std.Math.floor(d2 * invR2 * 7.99);
-            if fog > 7 { fog = 7; }
-            let cb = ix * A + iz;
-            let nxp = ixp * A + iz;
-            let nxm = ixm * A + iz;
-            let nzp = ix * A + (z + 1) % WCOL;
-            let nzm = ix * A + (z + WCOL - 1) % WCOL;
-            // far -> near in y: blocks below the eye ascending, above descending, the eye's own level last
-            let order = [];
-            let i = 0;
-            while i < n && ys[i] < eyi { order.push(ys[i]); i++; }
-            let j = n - 1;
-            while j >= i && ys[j] > eyi { order.push(ys[j]); j--; }
-            while i <= j { order.push(ys[i]); i++; }
-            for let y of order {
-                let o = y * WCOL;
-                let b = blocks[cb + o];
-                if ey > y + 1 && (y + 1 >= HH || blocks[cb + o + WCOL] == 0) {
-                    let p = quadPoints(vtx(x, y + 1, z), vtx(x + 1, y + 1, z), vtx(x + 1, y + 1, z + 1), vtx(x, y + 1, z + 1));
-                    if p != null { drawFace(b, 0, fog, p); }
-                } else if ey < y && y > 0 && blocks[cb + o - WCOL] == 0 {
-                    let p = quadPoints(vtx(x, y, z), vtx(x + 1, y, z), vtx(x + 1, y, z + 1), vtx(x, y, z + 1));
-                    if p != null { drawFace(b, 3, fog, p); }
-                }
-                if ex > x + 1 && blocks[nxp + o] == 0 {
-                    let p = quadPoints(vtx(x + 1, y, z), vtx(x + 1, y + 1, z), vtx(x + 1, y + 1, z + 1), vtx(x + 1, y, z + 1));
-                    if p != null { drawFace(b, 1, fog, p); }
-                } else if ex < x && blocks[nxm + o] == 0 {
-                    let p = quadPoints(vtx(x, y, z), vtx(x, y + 1, z), vtx(x, y + 1, z + 1), vtx(x, y, z + 1));
-                    if p != null { drawFace(b, 1, fog, p); }
-                }
-                if ez > z + 1 && blocks[nzp + o] == 0 {
-                    let p = quadPoints(vtx(x, y, z + 1), vtx(x + 1, y, z + 1), vtx(x + 1, y + 1, z + 1), vtx(x, y + 1, z + 1));
-                    if p != null { drawFace(b, 2, fog, p); }
-                } else if ez < z && blocks[nzm + o] == 0 {
-                    let p = quadPoints(vtx(x, y, z), vtx(x + 1, y, z), vtx(x + 1, y + 1, z), vtx(x, y + 1, z));
-                    if p != null { drawFace(b, 2, fog, p); }
-                }
-            }
-        }
-    }
-}
-
-// ── picking: voxel DDA from the eye along the view direction ───────────────────────────────
-let target = null;   // {x,y,z, px,py,pz}  hit block and the empty cell in front of it
-function pick() {
-    let dx = sinY * cosP;
-    let dy = sinP;
-    let dz = cosY * cosP;
-    let x = Std.Math.floor(ex);
-    let y = Std.Math.floor(ey);
-    let z = Std.Math.floor(ez);
-    let sx = dx > 0 ? 1 : -1;
-    let sy = dy > 0 ? 1 : -1;
-    let sz = dz > 0 ? 1 : -1;
-    let big = 1e9;
-    let tdx = dx == 0 ? big : Std.Math.abs(1 / dx);
-    let tdy = dy == 0 ? big : Std.Math.abs(1 / dy);
-    let tdz = dz == 0 ? big : Std.Math.abs(1 / dz);
-    let tx = dx == 0 ? big : (dx > 0 ? (x + 1 - ex) : (ex - x)) * tdx;
-    let ty = dy == 0 ? big : (dy > 0 ? (y + 1 - ey) : (ey - y)) * tdy;
-    let tz = dz == 0 ? big : (dz > 0 ? (z + 1 - ez) : (ez - z)) * tdz;
-    let px = x; let py = y; let pz = z;
-    let t = 0;
-    while t < 6.5 {
-        if y >= 0 && y < HH && solid(x, y, z) {
-            return { x: x, y: y, z: z, px: px, py: py, pz: pz };
-        }
-        px = x; py = y; pz = z;
-        if tx < ty && tx < tz { x += sx; t = tx; tx += tdx; }
-        else if ty < tz { y += sy; t = ty; ty += tdy; }
-        else { z += sz; t = tz; tz += tdz; }
-    }
-    return null;
-}
-
-function drawTargetBox(t) {
-    let c = [];
-    for let i = 0; i < 8; i++ {
-        c.push(vtx(t.x + (i % 2), t.y + (Std.Math.floor(i / 2) % 2), t.z + Std.Math.floor(i / 4)));
-    }
-    win.color("#101010");
-    let edges = [[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
-    for let e of edges {
-        let a = c[e[0]];
-        let b = c[e[1]];
-        if vCZ[a] > NEAR && vCZ[b] > NEAR { win.line(vSX[a], vSY[a], vSX[b], vSY[b], 2); }
-    }
-}
-
-function playerOverlaps(x, y, z) {
-    return x + 1 > fx - 0.3 && x < fx + 0.3 && z + 1 > fz - 0.3 && z < fz + 0.3 && y + 1 > fy && y < fy + 1.8;
-}
-
-// ── saving / loading worlds ────────────────────────────────────────────────────────────────
-let world = null;        // {id, name, seed, created}
-let worldList = [];
-let toastText = "";
-let toastTime = 0;
-function toast(msg) { toastText = msg; toastTime = 2.5; }
-
-function worldPath(id) { return FS.Join(saveDir, id + ".json"); }
-
-function saveWorld() {
-    if world == null { return false; }
-    let list = [];
-    for let ck of edits.keys() {
-        let ed = edits[ck];
-        for let k of ed.keys() {
-            let p = k.split(",");
-            list.push([Std.int(p[0]) - BASE, Std.int(p[1]), Std.int(p[2]) - BASE, ed[k]]);
-        }
-    }
-    let data = {
-        version: 1, id: world.id, name: world.name, seed: world.seed, created: world.created, played: Std.Date.now(),
-        player: { x: fx - BASE, y: fy, z: fz - BASE, yaw: yaw, pitch: pitch, fly: fly },
-        sel: sel, edits: list,
-    };
-    try {
-        FS.CreateDirectories(saveDir);
-        FS.WriteFile(worldPath(world.id), Std.JSON.stringify(data));
-    } catch err {
-        toast("could not save: " + err);
-        return false;
-    }
-    toast("World saved");
-    return true;
-}
-
-function refreshWorlds() {
-    worldList = [];
-    try {
-        FS.CreateDirectories(saveDir);
-        for let f of FS.ListDir(saveDir) {
-            if f.length < 6 || f.slice(f.length - 5) != ".json" { continue; }
-            try {
-                let d = Std.JSON.parse(FS.ReadFile(f));
-                if d.id != null && d.seed != null {
-                    worldList.push({ id: d.id, name: d.name, seed: d.seed, played: d.played != null ? d.played : 0, edits: d.edits != null ? d.edits.length : 0 });
-                }
-            } catch err2 { }
-        }
-    } catch err { }
-    worldList.sort((a, b) => b.played - a.played);
-}
-
-function seedFromText(t) {
-    if t.length == 0 { return Std.Date.now() % 1000000 + 1; }
-    let digits = true;
-    for let i = 0; i < t.length; i++ { let c = t.charCodeAt(i); if c < 48 || c > 57 { digits = false; } }
-    if digits && t.length <= 9 { return Std.int(t) + 1; }
-    let h = 7;
-    for let i = 0; i < t.length; i++ { h = (h * 31 + t.charCodeAt(i)) % 999983; }
-    return h + 1;
-}
-
-// start (or restart) playing a world; data is a parsed save, or a fresh {id,name,seed,created}
-let needSpawn = false;
-let mode = "menu";
-let lastSave = 0;
-let totalTime = 0;
-function enterWorld(data) {
-    world = { id: data.id, name: data.name, seed: data.seed, created: data.created != null ? data.created : Std.Date.now() };
-    seed = data.seed;
-    edits = {};
-    if data.edits != null {
-        for let e of data.edits {
-            let x = e[0] + BASE;
-            let z = e[2] + BASE;
-            let ck = Std.Math.floor(x / CS) + "," + Std.Math.floor(z / CS);
-            if edits[ck] == null { edits[ck] = {}; }
-            edits[ck][x + "," + e[1] + "," + z] = e[3];
-        }
-    }
-    for let i = 0; i < WC * WC; i++ { chCX[i] = -1; chCZ[i] = -1; chState[i] = 0; chProg[i] = 0; chEd[i] = false; chFull[i] = false; }
-    lastPcx = -999; lastPcz = -999; settled = false;
-    if data.player != null {
-        fx = data.player.x + BASE; fy = data.player.y; fz = data.player.z + BASE;
-        yaw = data.player.yaw; pitch = data.player.pitch; fly = data.player.fly == true;
-        needSpawn = false;
-    } else {
-        fx = BASE + 8.5; fz = BASE + 8.5; fy = 30; yaw = 0.7; pitch = -0.25; fly = false;
-        needSpawn = true;
-    }
-    sel = data.sel != null ? data.sel : 0;
-    vy = 0;
-    mode = "loading";
-    lastSave = totalTime;
-}
-
-function createWorld(name, seedText) {
-    let id = "w" + Std.Date.now();
-    let data = { id: id, name: name, seed: seedFromText(seedText), created: Std.Date.now(), edits: [] };
-    enterWorld(data);
-}
-
-// ── UI helpers ─────────────────────────────────────────────────────────────────────────────
-let mouseX = 0;
-let mouseY = 0;
-let clickPos = null;     // left click this frame
-let helpTime = 0;
-let captured = false;
-let autoLod = true;
-
-function textWidth(str, scale) { return str.length * 8 * scale; }
-function centerText(y, str, scale, color) {
-    win.text((SW - textWidth(str, scale)) / 2, y, str, { color: color, scale: scale });
-}
-function button(x, y, w, h, label, enabled) {
-    let hover = enabled && mouseX >= x && mouseX < x + w && mouseY >= y && mouseY < y + h;
-    win.color(!enabled ? "#262a33" : (hover ? "#5b6fb0" : "#3a4878"));
-    win.fillRect(x, y, w, h);
-    win.color(hover ? "white" : "#8d99c4");
-    win.rect(x, y, w, h);
-    win.text(x + (w - textWidth(label, 2)) / 2, y + (h - 32) / 2, label, { scale: 2, color: enabled ? "white" : "#6a6f7a" });
-    return hover && clickPos != null;
-}
-function isoCube(cx, cy, s, b) {
-    let w = s * 0.87;
-    win.color(mix(TOPC[b], 1.0, 0));
-    win.fillPolygon([[cx, cy - s], [cx + w, cy - s / 2], [cx, cy], [cx - w, cy - s / 2]]);
-    win.color(mix(SIDEC[b], 0.8, 0));
-    win.fillPolygon([[cx - w, cy - s / 2], [cx, cy], [cx, cy + s], [cx - w, cy + s / 2]]);
-    win.color(mix(SIDEC[b], 0.6, 0));
-    win.fillPolygon([[cx + w, cy - s / 2], [cx, cy], [cx, cy + s], [cx + w, cy + s / 2]]);
-    win.color("#00000040");
-    win.polygon([[cx, cy - s], [cx + w, cy - s / 2], [cx + w, cy + s / 2], [cx, cy + s], [cx - w, cy + s / 2], [cx - w, cy - s / 2]], true);
-}
-function menuBackground() {
-    for let i = 0; i < 25; i++ {
-        let f = i / 24;
-        win.color("#" + hx(24 + 90 * f) + hx(36 + 120 * f) + hx(70 + 150 * f));
-        win.fillRect(0, i * 20, SW, 20);
-    }
-    let cubes = [[90, 120, 34, 1], [700, 90, 28, 3], [120, 400, 26, 5], [690, 380, 36, 2], [50, 270, 20, 6], [760, 240, 22, 7], [610, 450, 18, 4]];
-    let i = 0;
-    for let c of cubes {
-        isoCube(c[0], c[1] + Std.Math.sin(totalTime * 1.3 + i * 1.7) * 7, c[2], c[3]);
-        i++;
-    }
-    centerText(24, "NOVACRAFT", 5, "#00000070");
-    centerText(20, "NOVACRAFT", 5, "#ffffff");
-    centerText(102, "a voxel game written in Novac", 1, "#d6e4ff");
-}
-function agoText(ms) {
-    if ms <= 0 { return "never played"; }
-    let s = Std.Math.floor((Std.Date.now() - ms) / 1000);
-    if s < 90 { return "played just now"; }
-    if s < 5400 { return "played " + Std.Math.floor(s / 60) + " min ago"; }
-    if s < 172800 { return "played " + Std.Math.floor(s / 3600) + " h ago"; }
-    return "played " + Std.Math.floor(s / 86400) + " days ago";
-}
-
-// ── screens ────────────────────────────────────────────────────────────────────────────────
-let menuSel = 0;
-let menuScroll = 0;
-let confirmDel = -1;
-let newName = "";
-let newSeed = "";
-let newField = 0;
-
-function openNewWorld() {
-    mode = "newworld";
-    newName = "World " + (worldList.length + 1);
-    newSeed = "";
-    newField = 0;
-    win.textInput(true);
-}
-function playSelected() {
-    if menuSel < 0 || menuSel >= worldList.length { return null; }
-    let w = worldList[menuSel];
-    try {
-        let d = Std.JSON.parse(FS.ReadFile(worldPath(w.id)));
-        enterWorld(d);
-    } catch err { toast("could not load that world"); }
-}
-function deleteSelected() {
-    if menuSel < 0 || menuSel >= worldList.length { return null; }
-    try { FS.Remove(worldPath(worldList[menuSel].id)); } catch err { }
-    refreshWorlds();
-    if menuSel >= worldList.length { menuSel = worldList.length - 1; }
-    if menuSel < 0 { menuSel = 0; }
-    confirmDel = -1;
-}
-
-function frameMenu(events) {
-    for let e of events {
-        if e.type == "key" && e.down {
-            let k = e.code != null && e.code != "" ? e.code : e.key;
-            if k == "Up" && menuSel > 0 { menuSel--; confirmDel = -1; }
-            if k == "Down" && menuSel < worldList.length - 1 { menuSel++; confirmDel = -1; }
-            if k == "Return" || k == "Keypad Enter" { if worldList.length > 0 { playSelected(); } else { openNewWorld(); } }
-            if k == "n" { openNewWorld(); }
-            if k == "Delete" && worldList.length > 0 { if confirmDel == menuSel { deleteSelected(); } else { confirmDel = menuSel; } }
-            if k == "Escape" { quitGame = true; }
-        } else if e.type == "wheel" {
-            menuScroll -= e.dy > 0 ? 1 : -1;
-        }
-    }
-    if mode != "menu" { return null; }
-    menuBackground();
-    win.color("#0b0f1ab0"); win.fillRect(150, 118, 500, 262);
-    win.color("#8d99c4"); win.rect(150, 118, 500, 262);
-    if worldList.length == 0 {
-        centerText(220, "No worlds yet", 2, "#ffffff");
-        centerText(262, "press N or click New", 1, "#aab6e0");
-    } else {
-        if menuSel < menuScroll { menuScroll = menuSel; }
-        if menuSel > menuScroll + 4 { menuScroll = menuSel - 4; }
-        if menuScroll < 0 { menuScroll = 0; }
-        for let r = 0; r < 5; r++ {
-            let i = menuScroll + r;
-            if i >= worldList.length { break; }
-            let w = worldList[i];
-            let ry = 124 + r * 50;
-            let hover = mouseX >= 156 && mouseX < 644 && mouseY >= ry && mouseY < ry + 46;
-            if hover && clickPos != null { menuSel = i; confirmDel = -1; }
-            win.color(i == menuSel ? "#3a4878" : (hover ? "#252d4a" : "#151a2c"));
-            win.fillRect(156, ry, 488, 46);
-            if i == menuSel { win.color("#9fb0ff"); win.rect(156, ry, 488, 46); }
-            win.text(168, ry + 5, w.name, { scale: 2, color: "#ffffff" });
-            win.text(168, ry + 32, "seed " + (w.seed - 1) + "   " + w.edits + " edits   " + agoText(w.played), { scale: 1, color: "#9aa7d6" });
-        }
-        if worldList.length > 5 { win.text(540, 364, (menuScroll + 1) + "-" + Std.Math.min(menuScroll + 5, worldList.length) + " of " + worldList.length, { scale: 1, color: "#9aa7d6" }); }
-    }
-    let has = worldList.length > 0;
-    if button(150, 396, 112, 44, "Play", has) { playSelected(); }
-    if button(274, 396, 112, 44, "New", true) { openNewWorld(); }
-    if button(398, 396, 124, 44, confirmDel == menuSel && has ? "Sure?" : "Delete", has) {
-        if confirmDel == menuSel { deleteSelected(); } else { confirmDel = menuSel; }
-    }
-    if button(534, 396, 116, 44, "Quit", true) { quitGame = true; }
-    centerText(456, "Up/Down choose   Enter play   N new   Del delete   Esc quit", 1, "#9aa7d6");
-}
-
-function frameNewWorld(events) {
-    for let e of events {
-        if e.type == "text" {
-            if newField == 0 { if newName.length < 18 { newName += e.text; } }
-            else { if newSeed.length < 12 { newSeed += e.text; } }
-        } else if e.type == "key" && e.down {
-            let k = e.code != null && e.code != "" ? e.code : e.key;
-            if k == "Backspace" {
-                if newField == 0 { if newName.length > 0 { newName = newName.slice(0, newName.length - 1); } }
-                else { if newSeed.length > 0 { newSeed = newSeed.slice(0, newSeed.length - 1); } }
-            }
-            if k == "Tab" { newField = 1 - newField; }
-            if k == "Return" || k == "Keypad Enter" {
-                if newField == 0 { newField = 1; } else if newName.length > 0 { win.textInput(false); createWorld(newName, newSeed); return null; }
-            }
-            if k == "Escape" { win.textInput(false); mode = "menu"; return null; }
-        }
-    }
-    menuBackground();
-    win.color("#0b0f1ab8"); win.fillRect(150, 118, 500, 262);
-    win.color("#8d99c4"); win.rect(150, 118, 500, 262);
-    centerText(130, "New world", 2, "#ffffff");
-    let labels = ["Name", "Seed (optional)"];
-    let vals = [newName, newSeed];
-    for let f = 0; f < 2; f++ {
-        let fy2 = 178 + f * 82;
-        win.text(180, fy2, labels[f], { scale: 1, color: "#aab6e0" });
-        let hover = mouseX >= 180 && mouseX < 620 && mouseY >= fy2 + 18 && mouseY < fy2 + 56;
-        if hover && clickPos != null { newField = f; }
-        win.color("#151a2c"); win.fillRect(180, fy2 + 18, 440, 38);
-        win.color(newField == f ? "#9fb0ff" : "#4a5580"); win.rect(180, fy2 + 18, 440, 38);
-        let shown = vals[f] + (newField == f && Std.Math.floor(totalTime * 2) % 2 == 0 ? "_" : "");
-        win.text(190, fy2 + 24, shown, { scale: 2, color: "#ffffff" });
-    }
-    if button(180, 332, 210, 38, "Create", newName.length > 0) { win.textInput(false); createWorld(newName, newSeed); return null; }
-    if button(410, 332, 210, 38, "Back", true) { win.textInput(false); mode = "menu"; }
-    centerText(456, "Tab switches field   Enter creates   leave the seed empty for a random world", 1, "#9aa7d6");
-}
-
-function frameLoading() {
-    streamChunks(28);
-    let p = loadProgress();
-    menuBackground();
-    centerText(200, "Generating world", 2, "#ffffff");
-    win.color("#0b0f1a"); win.fillRect(250, 250, 300, 22);
-    win.color("#6fd36f"); win.fillRect(252, 252, 296 * (p > 1 ? 1 : p), 18);
-    win.color("#8d99c4"); win.rect(250, 250, 300, 22);
-    if p >= 1 && playerChunkReady() {
-        if needSpawn { fy = surfaceY(Std.Math.floor(fx), Std.Math.floor(fz)) + 0.02; needSpawn = false; }
-        mode = "play";
-        helpTime = demo ? 0 : 8;
-    }
-}
-
-function drawHud(fps) {
-    win.color("white");
-    win.line(SW / 2 - 9, SH / 2, SW / 2 + 9, SH / 2, 2);
-    win.line(SW / 2, SH / 2 - 9, SW / 2, SH / 2 + 9, 2);
-    let x0 = SW / 2 - 6 * 25;
-    for let i = 0; i < 6; i++ {
-        let b = HOTBAR[i];
-        win.color("#00000099"); win.fillRect(x0 + i * 50, SH - 50, 46, 46);
-        win.color(mix(TOPC[b], 1.0, 0)); win.fillRect(x0 + i * 50 + 8, SH - 42, 30, 30);
-        win.color(mix(SIDEC[b], 0.7, 0)); win.fillRect(x0 + i * 50 + 8, SH - 28, 30, 16);
-        win.color(i == sel ? "white" : "#666666");
-        win.rect(x0 + i * 50, SH - 50, 46, 46);
-        if i == sel { win.rect(x0 + i * 50 + 1, SH - 49, 44, 44); }
-    }
-    win.text(8, 8, world.name + "   fps " + fps + "   view " + R + (autoLod ? " (auto)" : "") + "   faces " + facesDrawn + (fly ? "   FLY" : "") + (settled ? "" : "   loading chunks..."), { color: "#ffffff" });
-    win.text(8, 28, "x " + Std.Math.floor(fx - BASE) + "  y " + Std.Math.floor(fy) + "  z " + Std.Math.floor(fz - BASE) + "   holding " + BNAMES[HOTBAR[sel]]);
-    if helpTime > 0 {
-        win.color("#000000a0"); win.fillRect(SW / 2 - 250, 70, 500, 108);
-        win.color("white");
-        win.text(SW / 2 - 236, 80, "WASD move   Space jump   F fly");
-        win.text(SW / 2 - 236, 100, "click: capture mouse, then look around");
-        win.text(SW / 2 - 236, 120, "left click break   right click place");
-        win.text(SW / 2 - 236, 140, "1-6 or wheel: block   - / = view distance");
-        win.text(SW / 2 - 236, 160, "Esc: pause menu (save / quit)");
-    }
-    if toastTime > 0 {
-        win.color("#000000b0"); win.fillRect(SW / 2 - 110, SH - 86, 220, 26);
-        win.text(SW / 2 - textWidth(toastText, 1) / 2, SH - 80, toastText, { color: "#ffffff" });
-    }
-}
-
-function setView(r) {
-    if r < 3 { r = 3; }
-    if r > 12 { r = 12; }
-    R = r;
-    invR2 = 1 / (R * R);
-}
-
-let avgDt = 0.05;
-let fpsShown = 0;
-let fpsAcc = 0;
-let fpsFrames = 0;
+let CW = 10;
+let CH = 20;
+let SZ = 26;
+let win = S.window("tetris", CW * SZ + 180, CH * SZ, { headless: headless });
+let rng = Std.Random.createRng(Cli.options["seed"] != null ? Std.int(Cli.options["seed"]) : 9);
+let colors = ["#000000", "#00e5ff", "#ffe600", "#b84dff", "#4dff6a", "#ff4d4d", "#4d6bff", "#ff9f1a"];
+// each piece: 4 rotations as lists of [x, y]
+let SHAPES = [
+    [[[0,1],[1,1],[2,1],[3,1]], [[2,0],[2,1],[2,2],[2,3]], [[0,2],[1,2],[2,2],[3,2]], [[1,0],[1,1],[1,2],[1,3]]],
+    [[[1,0],[2,0],[1,1],[2,1]], [[1,0],[2,0],[1,1],[2,1]], [[1,0],[2,0],[1,1],[2,1]], [[1,0],[2,0],[1,1],[2,1]]],
+    [[[1,0],[0,1],[1,1],[2,1]], [[1,0],[1,1],[2,1],[1,2]], [[0,1],[1,1],[2,1],[1,2]], [[1,0],[0,1],[1,1],[1,2]]],
+    [[[1,0],[2,0],[0,1],[1,1]], [[1,0],[1,1],[2,1],[2,2]], [[1,1],[2,1],[0,2],[1,2]], [[0,0],[0,1],[1,1],[1,2]]],
+    [[[0,0],[1,0],[1,1],[2,1]], [[2,0],[1,1],[2,1],[1,2]], [[0,1],[1,1],[1,2],[2,2]], [[1,0],[0,1],[1,1],[0,2]]],
+    [[[0,0],[0,1],[1,1],[2,1]], [[1,0],[2,0],[1,1],[1,2]], [[0,1],[1,1],[2,1],[2,2]], [[1,0],[1,1],[0,2],[1,2]]],
+    [[[2,0],[0,1],[1,1],[2,1]], [[1,0],[1,1],[1,2],[2,2]], [[0,1],[1,1],[2,1],[0,2]], [[0,0],[1,0],[1,1],[1,2]]]
+];
+let board = Std.Array.fill(CW * CH, 0);
+let kind = 0;
+let rot = 0;
+let px = 3;
+let py = 0;
+let nextKind = rng.int(0, 6);
+let score = 0;
+let lines = 0;
+let over = false;
+let acc = 0;
 let frame = 0;
-let maxDt = 0;
-let playFrames = 0;
 
-function releaseMouse() {
-    if captured { try { win.captureMouse(false); } catch err { } captured = false; }
+function fits(k, r, x, y) {
+    for let c of SHAPES[k][r] {
+        let xx = x + c[0];
+        let yy = y + c[1];
+        if xx < 0 || xx >= CW || yy >= CH { return false; }
+        if yy >= 0 && board[yy * CW + xx] != 0 { return false; }
+    }
+    return true;
 }
 
-function framePlay(dt, events) {
-    let wx = 0; let wz = 0; let up = 0;
-    let click = 0;
-    for let e of events {
-        if e.type == "mouse" && captured {
-            yaw += e.dx * 0.0024;
-            pitch -= e.dy * 0.0024;
-        } else if e.type == "click" && e.down {
-            if !captured && !demo {
-                try { captured = win.captureMouse(true); } catch err { captured = false; }
-                if captured { continue; }
+function spawn() {
+    kind = nextKind;
+    nextKind = rng.int(0, 6);
+    rot = 0;
+    px = 3;
+    py = -1;
+    if !fits(kind, rot, px, py) { over = true; S.beep(120, 400); }
+}
+
+function lock() {
+    for let c of SHAPES[kind][rot] {
+        let yy = py + c[1];
+        if yy >= 0 { board[yy * CW + px + c[0]] = kind + 1; }
+    }
+    let cleared = 0;
+    let y = CH - 1;
+    while y >= 0 {
+        let full = true;
+        for let x = 0; x < CW; x++ { if board[y * CW + x] == 0 { full = false; } }
+        if full {
+            cleared++;
+            for let yy = y; yy > 0; yy-- {
+                for let x = 0; x < CW; x++ { board[yy * CW + x] = board[(yy - 1) * CW + x]; }
             }
-            click = e.button == "left" ? 1 : (e.button == "right" ? 2 : 0);
-        } else if e.type == "wheel" {
-            sel = (sel + (e.dy > 0 ? -1 : 1) + 6) % 6;
-        } else if e.type == "key" && e.down && !e.repeat {
-            // e.code is the physical key position (same on QWERTY/AZERTY/...); old kits only have e.key
-            let k = e.code != null && e.code != "" ? e.code : e.key;
-            if k == "Escape" { releaseMouse(); mode = "pause"; return null; }
-            if k >= "1" && k <= "6" && k.length == 1 { sel = Std.int(k) - 1; }
-            if k == "f" { fly = !fly; }
-            if k == "-" { autoLod = false; setView(R - 1); }
-            if k == "=" { autoLod = false; setView(R + 1); }
+            for let x = 0; x < CW; x++ { board[x] = 0; }
+        } else {
+            y--;
         }
     }
-    if helpTime > 0 { helpTime -= dt; }
-
-    if demo {
-        // scripted camera for tests: fly forward over freshly generated terrain
-        fly = true;
-        yaw = 0.9;
-        pitch = -0.75;
-        if playerChunkReady() {
-            fx += Std.Math.sin(yaw) * 11 * dt;
-            fz += Std.Math.cos(yaw) * 11 * dt;
-            fy = surfaceY(Std.Math.floor(fx), Std.Math.floor(fz)) + 2.5;
-        }
-        playFrames++;
-        if playFrames == 12 { click = 1; }
-        if playFrames == 24 { click = 2; }
-    } else {
-        if win.keyDown("Left") { yaw -= 1.9 * dt; }
-        if win.keyDown("Right") { yaw += 1.9 * dt; }
-        if win.keyDown("Up") { pitch += 1.4 * dt; }
-        if win.keyDown("Down") { pitch -= 1.4 * dt; }
-        let fwd = 0; let strafe = 0;
-        if win.keyDown("w") { fwd += 1; }
-        if win.keyDown("s") { fwd -= 1; }
-        if win.keyDown("d") { strafe += 1; }
-        if win.keyDown("a") { strafe -= 1; }
-        let sy = Std.Math.sin(yaw);
-        let cy = Std.Math.cos(yaw);
-        wx = sy * fwd + cy * strafe;
-        wz = cy * fwd - sy * strafe;
-        let len = Std.Math.sqrt(wx * wx + wz * wz);
-        if len > 1 { wx /= len; wz /= len; }
-        if win.keyDown("Space") { up = 1; }
-        if fly && (win.keyDown("Left Shift") || win.keyDown("Left Ctrl")) { up = -1; }
-        movePlayer(dt, wx, wz, up);
+    if cleared > 0 {
+        lines += cleared;
+        score += [0, 100, 300, 500, 800][cleared];
+        S.beep(660 + cleared * 100, 120);
     }
-    if pitch > 1.5 { pitch = 1.5; }
-    if pitch < -1.5 { pitch = -1.5; }
-
-    streamChunks(demo ? 20 : 9);
-
-    setCamera();
-    target = playerChunkReady() ? pick() : null;
-    if click == 1 && target != null && target.y > 0 { setBlock(target.x, target.y, target.z, 0); target = pick(); }
-    else if click == 2 && target != null && !playerOverlaps(target.px, target.py, target.pz) { setBlock(target.px, target.py, target.pz, HOTBAR[sel]); target = pick(); }
-
-    if !demo && totalTime - lastSave > 60 { saveWorld(); lastSave = totalTime; }
-    drawPlay();
+    spawn();
 }
 
-function drawPlay() {
-    win.clear("#" + hx(SKY[0]) + hx(SKY[1]) + hx(SKY[2]));
-    renderWorld();
-    if target != null { drawTargetBox(target); }
-    drawHud(fpsShown);
+function reset() {
+    board = Std.Array.fill(CW * CH, 0);
+    score = 0;
+    lines = 0;
+    over = false;
+    spawn();
 }
+reset();
 
-function framePause(events) {
-    for let e of events {
-        if e.type == "key" && e.down {
-            let k = e.code != null && e.code != "" ? e.code : e.key;
-            if k == "Escape" { mode = "play"; return null; }
-        }
-    }
-    drawPlay();
-    win.color("#000000a0"); win.fillRect(0, 0, SW, SH);
-    centerText(120, "Paused", 4, "#ffffff");
-    if button(250, 200, 300, 48, "Resume", true) { mode = "play"; }
-    if button(250, 260, 300, 48, "Save", true) { saveWorld(); lastSave = totalTime; }
-    if button(250, 320, 300, 48, "Save and quit to menu", true) {
-        saveWorld();
-        world = null;
-        refreshWorlds();
-        menuSel = 0;
-        mode = "menu";
-    }
-}
-
-// ── main ───────────────────────────────────────────────────────────────────────────────────
-win = S.window("novacraft", SW, SH, { headless: headless });
-setView(forceView > 0 ? forceView : 7);
-if forceView > 0 { autoLod = false; }
-refreshWorlds();
-
-if optWorld != null || demo {
-    let nm = optWorld != null ? optWorld : "demo";
-    let found = null;
-    for let w of worldList { if w.name == nm { found = w; } }
-    if found != null {
-        enterWorld(Std.JSON.parse(FS.ReadFile(worldPath(found.id))));
-    } else {
-        createWorld(nm, optSeed != null ? optSeed : "42");
-    }
+function drop() {
+    if fits(kind, rot, px, py + 1) { py++; } else { lock(); }
 }
 
 win.run((dt, events) => {
-    if dt > 0.1 { dt = 0.1; }
-    totalTime += dt;
-    if toastTime > 0 { toastTime -= dt; }
-    clickPos = null;
     for let e of events {
-        if e.type == "mouse" || e.type == "click" { mouseX = e.x; mouseY = e.y; }
-        if e.type == "click" && e.down && e.button == "left" { clickPos = { x: e.x, y: e.y }; }
-        if e.type == "quit" && world != null { saveWorld(); }
+        if e.type == "key" && e.down {
+            if e.key == "Escape" { return false; }
+            if e.key == "r" { reset(); }
+            if over { continue; }
+            if e.key == "Left" && fits(kind, rot, px - 1, py) { px--; }
+            if e.key == "Right" && fits(kind, rot, px + 1, py) { px++; }
+            if e.key == "Up" {
+                let nr = (rot + 1) % 4;
+                if fits(kind, nr, px, py) { rot = nr; }
+                else if fits(kind, nr, px - 1, py) { rot = nr; px--; }
+                else if fits(kind, nr, px + 1, py) { rot = nr; px++; }
+            }
+            if e.key == "Down" { drop(); }
+            if e.key == "Space" {
+                while fits(kind, rot, px, py + 1) { py++; }
+                lock();
+            }
+        }
+    }
+    if !over {
+        acc += dt;
+        let period = Std.Math.max(0.08, 0.7 - lines * 0.025);
+        if acc >= period { acc = 0; drop(); }
     }
 
-    if mode == "menu" { frameMenu(events); }
-    else if mode == "newworld" { frameNewWorld(events); }
-    else if mode == "loading" { frameLoading(); }
-    else if mode == "play" { framePlay(dt, events); }
-    else if mode == "pause" { framePause(events); }
-    if quitGame { return false; }
-
-    fpsAcc += dt; fpsFrames++;
-    avgDt = avgDt * 0.92 + dt * 0.08;
-    if dt > maxDt { maxDt = dt; }
-    if fpsAcc >= 0.5 { fpsShown = Std.Math.floor(fpsFrames / fpsAcc); fpsAcc = 0; fpsFrames = 0; }
-    if autoLod && mode == "play" && frame % 20 == 19 {
-        if avgDt > 0.07 && R > 3 { setView(R - 1); }
-        else if avgDt < 0.036 && R < 10 { setView(R + 1); }
+    win.clear("#0c0d14");
+    win.color("#1a1c2a");
+    win.fillRect(0, 0, CW * SZ, CH * SZ);
+    for let y = 0; y < CH; y++ {
+        for let x = 0; x < CW; x++ {
+            let v = board[y * CW + x];
+            if v != 0 {
+                win.color(colors[v]);
+                win.fillRect(x * SZ + 1, y * SZ + 1, SZ - 2, SZ - 2);
+            }
+        }
     }
+    if !over {
+        // ghost piece
+        let gy = py;
+        while fits(kind, rot, px, gy + 1) { gy++; }
+        for let c of SHAPES[kind][rot] {
+            win.color("#ffffff22");
+            win.fillRect((px + c[0]) * SZ + 1, (gy + c[1]) * SZ + 1, SZ - 2, SZ - 2);
+        }
+        for let c of SHAPES[kind][rot] {
+            win.color(colors[kind + 1]);
+            win.fillRect((px + c[0]) * SZ + 1, (py + c[1]) * SZ + 1, SZ - 2, SZ - 2);
+        }
+    }
+    let ox = CW * SZ + 20;
+    win.color("white");
+    win.text(ox, 20, "score");
+    win.text(ox, 40, "" + score, { scale: 2 });
+    win.text(ox, 90, "lines " + lines);
+    win.text(ox, 130, "next");
+    for let c of SHAPES[nextKind][0] {
+        win.color(colors[nextKind + 1]);
+        win.fillRect(ox + c[0] * 20, 160 + c[1] * 20, 18, 18);
+    }
+    if over { win.color("white"); win.text(ox, 300, "GAME OVER", { scale: 2 }); win.text(ox, 330, "R restarts"); }
     frame++;
     if maxFrames > 0 && frame >= maxFrames {
         if shot != null { win.screenshot(shot); }
-        if saveAtEnd && world != null { saveWorld(); }
-        let chunksReady = 0;
-        for let i = 0; i < WC * WC; i++ { if chState[i] == 4 { chunksReady++; } }
-        Std.println("frames:", frame, " mode:", mode, " view:", R, " faces:", facesDrawn, " chunks meshed:", chunksReady,
-            " pos:", Std.Math.floor(fx - BASE), Std.Math.floor(fz - BASE), " max frame ms:", Std.Math.floor(maxDt * 1000));
         return false;
     }
 }, { fps: 60 });

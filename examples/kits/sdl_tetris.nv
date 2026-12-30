@@ -1,0 +1,66 @@
+// Spirograph. Space draws a new random pattern, Up/Down changes the number of loops, C clears.
+//   novac examples/kits/sdl_spirograph.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let PI = 3.14159265358979;
+let W = 640;
+let H = 640;
+let win = S.window("spirograph", W, H, { headless: headless });
+let rng = Std.Random.createRng(Cli.options["seed"] != null ? Std.int(Cli.options["seed"]) : 4);
+let R = 250;
+let r = 97;
+let d = 140;
+let t = 0;
+let hue = 0;
+let px = 0;
+let py = 0;
+let havePrev = false;
+let frame = 0;
+let palette = ["#ff5f6d", "#ffc371", "#fff275", "#7cf29a", "#5fd4ff", "#a78bff", "#ff7bd5"];
+
+function newPattern() {
+    R = rng.int(200, 290);
+    r = rng.int(30, 160);
+    d = rng.int(30, 190);
+    t = 0;
+    havePrev = false;
+    win.clear("#0b0b14");
+}
+win.clear("#0b0b14");
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down {
+            if e.key == "Escape" { return false; }
+            if e.key == "Space" { newPattern(); }
+            if e.key == "c" { win.clear("#0b0b14"); }
+        }
+    }
+    // the canvas keeps old frames, so we only draw the new segment each frame
+    for let i = 0; i < 40; i++ {
+        t += 0.03;
+        let k = (R - r) / r;
+        let x = W / 2 + (R - r) * Std.Math.cos(t) + d * Std.Math.cos(k * t);
+        let y = H / 2 + (R - r) * Std.Math.sin(t) - d * Std.Math.sin(k * t);
+        if havePrev {
+            win.color(palette[Std.Math.floor(hue / 12) % palette.length]);
+            win.line(px, py, x, y);
+        }
+        px = x;
+        py = y;
+        havePrev = true;
+        hue++;
+    }
+    win.color("#0b0b14");
+    win.fillRect(0, 0, 330, 22);
+    win.color("white");
+    win.text(6, 4, "R=" + R + " r=" + r + " d=" + d + "   Space: new");
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 60 });

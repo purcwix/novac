@@ -1,0 +1,99 @@
+// Flappy-style game. Space / Up / click to flap, R to restart.
+//   novac examples/kits/sdl_flappy.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let W = 420;
+let H = 560;
+let win = S.window("flappy", W, H, { headless: headless });
+let rng = Std.Random.createRng(5);
+let by = H / 2;
+let bv = 0;
+let pipes = [];
+let score = 0;
+let best = 0;
+let dead = false;
+let scroll = 0;
+let sinceSpawn = 0;
+let frame = 0;
+let GAP = 150;
+
+function reset() {
+    by = H / 2;
+    bv = 0;
+    pipes = [];
+    score = 0;
+    dead = false;
+    sinceSpawn = 99;
+}
+reset();
+
+function flap() {
+    if dead { reset(); return null; }
+    bv = -300;
+    S.beep(700, 30);
+}
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down {
+            if e.key == "Escape" { return false; }
+            if e.key == "Space" || e.key == "Up" { flap(); }
+            if e.key == "r" { reset(); }
+        }
+        if e.type == "click" && e.down { flap(); }
+    }
+    if !dead {
+        bv += 900 * dt;
+        by += bv * dt;
+        scroll = (scroll + 120 * dt) % 40;
+        sinceSpawn += 120 * dt;
+        if sinceSpawn > 220 {
+            sinceSpawn = 0;
+            pipes.push({ x: W + 20, gy: rng.int(130, H - 190), passed: false });
+        }
+        for let p of pipes {
+            p.x -= 120 * dt;
+            if !p.passed && p.x < 80 { p.passed = true; score++; S.beep(900, 40); }
+            if p.x < 80 + 14 && p.x + 54 > 80 - 14 && (by - 12 < p.gy || by + 12 > p.gy + GAP) { dead = true; }
+        }
+        let keep = [];
+        for let p of pipes { if p.x > -70 { keep.push(p); } }
+        pipes = keep;
+        if by > H - 40 || by < 0 { dead = true; }
+        if dead { S.beep(140, 250); if score > best { best = score; } }
+    }
+
+    win.clear("#6ec6ff");
+    win.color("#4fb050");
+    for let p of pipes {
+        win.fillRect(p.x, 0, 54, p.gy);
+        win.fillRect(p.x, p.gy + GAP, 54, H);
+        win.color("#2e7d32");
+        win.fillRect(p.x - 4, p.gy - 16, 62, 16);
+        win.fillRect(p.x - 4, p.gy + GAP, 62, 16);
+        win.color("#4fb050");
+    }
+    win.color("#8b5a2b");
+    win.fillRect(0, H - 40, W, 40);
+    win.color("#6fbf3a");
+    for let x = -40; x < W + 40; x += 40 { win.fillRect(x - scroll, H - 40, 20, 8); }
+    win.color("#ffd23f");
+    win.fillCircle(80, by, 14);
+    win.color("white");
+    win.fillCircle(86, by - 4, 5);
+    win.color("black");
+    win.fillCircle(88, by - 4, 2);
+    win.color("#ff7043");
+    win.fillTriangle(92, by + 2, 104, by + 5, 92, by + 9);
+    win.text(W / 2 - 10, 24, "" + score, { scale: 4, color: "white" });
+    win.text(10, H - 22, "best " + best, { color: "white" });
+    if dead { win.text(W / 2 - 100, H / 2, "crashed - Space to retry", { color: "white", scale: 1 }); }
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 60 });

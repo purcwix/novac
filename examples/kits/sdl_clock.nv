@@ -1,0 +1,83 @@
+// Boids flocking. The flock avoids the mouse cursor while it is held down (click and hold to scare them).
+//   novac examples/kits/sdl_boids.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let W = 800;
+let H = 500;
+let win = S.window("boids", W, H, { headless: headless });
+let rng = Std.Random.createRng(8);
+let N = 70;
+let boids = [];
+for let i = 0; i < N; i++ {
+    boids.push({ x: rng.float(0, W), y: rng.float(0, H), vx: rng.float(-60, 60), vy: rng.float(-60, 60) });
+}
+let frame = 0;
+let MAXV = 140;
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down && e.key == "Escape" { return false; }
+    }
+    let m = win.mouse();
+    for let b of boids {
+        let cohX = 0;
+        let cohY = 0;
+        let aliX = 0;
+        let aliY = 0;
+        let sepX = 0;
+        let sepY = 0;
+        let n = 0;
+        for let o of boids {
+            if o == b { continue; }
+            let dx = o.x - b.x;
+            let dy = o.y - b.y;
+            let d2 = dx * dx + dy * dy;
+            if d2 < 3600 {
+                n++;
+                cohX += o.x;
+                cohY += o.y;
+                aliX += o.vx;
+                aliY += o.vy;
+                if d2 < 400 { sepX -= dx; sepY -= dy; }
+            }
+        }
+        if n > 0 {
+            b.vx += ((cohX / n - b.x) * 0.6 + (aliX / n - b.vx) * 1.2 + sepX * 4) * dt;
+            b.vy += ((cohY / n - b.y) * 0.6 + (aliY / n - b.vy) * 1.2 + sepY * 4) * dt;
+        }
+        if m.left {
+            let dx = b.x - m.x;
+            let dy = b.y - m.y;
+            let d2 = dx * dx + dy * dy + 1;
+            if d2 < 22500 { b.vx += dx / d2 * 60000 * dt; b.vy += dy / d2 * 60000 * dt; }
+        }
+        // soft walls
+        if b.x < 40 { b.vx += 200 * dt; }
+        if b.x > W - 40 { b.vx -= 200 * dt; }
+        if b.y < 40 { b.vy += 200 * dt; }
+        if b.y > H - 40 { b.vy -= 200 * dt; }
+        let sp = Std.Math.sqrt(b.vx * b.vx + b.vy * b.vy);
+        if sp > MAXV { b.vx = b.vx / sp * MAXV; b.vy = b.vy / sp * MAXV; }
+        if sp < 50 && sp > 0 { b.vx = b.vx / sp * 50; b.vy = b.vy / sp * 50; }
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+    }
+    win.clear("#0e1a24");
+    for let b of boids {
+        let sp = Std.Math.sqrt(b.vx * b.vx + b.vy * b.vy) + 0.01;
+        let ux = b.vx / sp;
+        let uy = b.vy / sp;
+        win.color("#7fe0ff");
+        win.fillTriangle(b.x + ux * 9, b.y + uy * 9, b.x - ux * 5 - uy * 4, b.y - uy * 5 + ux * 4, b.x - ux * 5 + uy * 4, b.y - uy * 5 - ux * 4);
+    }
+    win.color("white");
+    win.text(10, 10, "hold left mouse to scare the flock");
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 60 });

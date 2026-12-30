@@ -1,0 +1,65 @@
+// Mandelbrot set rendered into an SDL texture. Arrow keys / +/- to pan and zoom.
+//   novac examples/kits/sdl_mandelbrot.nv --headless --shot mandel.bmp
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let shot = Cli.options["shot"];
+let W = 320;
+let H = 240;
+let win = S.window("Mandelbrot", W * 2, H * 2, { headless: headless });
+let cx = -0.5;
+let cy = 0.0;
+let scale = 3.0;      // width of the view in the complex plane
+let maxIter = 60;
+let tex = win.texture(W, H);
+let dirty = true;
+
+function render() {
+    let px = [];
+    let aspect = H / W;
+    for let y = 0; y < H; y++ {
+        for let x = 0; x < W; x++ {
+            let re = cx + (x / W - 0.5) * scale;
+            let im = cy + (y / H - 0.5) * scale * aspect;
+            let zr = 0;
+            let zi = 0;
+            let n = 0;
+            while n < maxIter && zr * zr + zi * zi < 4 {
+                let t = zr * zr - zi * zi + re;
+                zi = 2 * zr * zi + im;
+                zr = t;
+                n++;
+            }
+            if n == maxIter { px.push(0x000000); }
+            else {
+                let k = n / maxIter;
+                px.push(Std.Math.floor(255 * Std.Math.sqrt(k)) * 65536 + Std.Math.floor(200 * k) * 256 + Std.Math.floor(255 * (1 - k)));
+            }
+        }
+    }
+    win.updateTexture(tex, px);
+}
+
+let frames = 0;
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down {
+            if e.key == "Left" { cx -= scale * 0.1; dirty = true; }
+            if e.key == "Right" { cx += scale * 0.1; dirty = true; }
+            if e.key == "Up" { cy -= scale * 0.1; dirty = true; }
+            if e.key == "Down" { cy += scale * 0.1; dirty = true; }
+            if e.key == "=" || e.key == "+" { scale *= 0.7; maxIter += 10; dirty = true; }
+            if e.key == "-" { scale /= 0.7; dirty = true; }
+            if e.key == "Escape" { return false; }
+        }
+    }
+    if dirty { render(); dirty = false; }
+    win.clear("black");
+    win.image(tex, 0, 0, { w: W * 2, h: H * 2 });
+    win.color("white");
+    win.text(8, 8, "center " + cx + ", " + cy + "  zoom " + (3.0 / scale));
+    frames++;
+    if headless && frames >= 2 {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 30 });

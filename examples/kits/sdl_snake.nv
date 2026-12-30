@@ -1,96 +1,81 @@
-// Snake. Arrow keys / WASD to steer, R restarts, Esc quits.
-//   novac examples/kits/sdl_snake.nv --headless --frames 200     (the snake plays itself in headless mode)
+// Pong. Left paddle: W/S. Right paddle: Up/Down, or press 1 to toggle the computer player.
+//   novac examples/kits/sdl_pong.nv
 let S = Std.SDL;
 let headless = Cli.flags["headless"] == true;
 let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
 let shot = Cli.options["shot"];
-let CELL = 20;
-let COLS = 24;
-let ROWS = 18;
-let win = S.window("Snake", COLS * CELL, ROWS * CELL + 24, { headless: headless });
-let rng = Std.Random.createRng(Cli.options["seed"] != null ? Std.int(Cli.options["seed"]) : 1);
 
-let snake = [];
-let dir = { x: 1, y: 0 };
-let food = { x: 5, y: 5 };
-let score = 0;
-let dead = false;
-let acc = 0;
-
-function reset() {
-    snake = [{ x: 8, y: 9 }, { x: 7, y: 9 }, { x: 6, y: 9 }];
-    dir = { x: 1, y: 0 };
-    score = 0;
-    dead = false;
-    placeFood();
-}
-function placeFood() {
-    let ok = false;
-    while !ok {
-        food = { x: rng.int(0, COLS - 1), y: rng.int(0, ROWS - 1) };
-        ok = true;
-        for let s of snake { if s.x == food.x && s.y == food.y { ok = false; } }
-    }
-}
-function occupied(x, y) {
-    if x < 0 || y < 0 || x >= COLS || y >= ROWS { return true; }
-    for let s of snake { if s.x == x && s.y == y { return true; } }
-    return false;
-}
-// headless demo: steer toward the food, avoiding walls and itself
-function autopilot() {
-    let h = snake[0];
-    let moves = [{ x: 1, y: 0 }, { x: -1, y: 0 }, { x: 0, y: 1 }, { x: 0, y: -1 }];
-    let best = dir;
-    let bestScore = 1e9;
-    for let o of moves {
-        if o.x == -dir.x && o.y == -dir.y { continue; }
-        if occupied(h.x + o.x, h.y + o.y) { continue; }
-        let d = Std.Math.abs(h.x + o.x - food.x) + Std.Math.abs(h.y + o.y - food.y);
-        if d < bestScore { bestScore = d; best = o; }
-    }
-    dir = best;
-}
-function advance() {
-    let h = snake[0];
-    let nx = h.x + dir.x;
-    let ny = h.y + dir.y;
-    if occupied(nx, ny) { dead = true; return; }
-    snake.unshift({ x: nx, y: ny });
-    if nx == food.x && ny == food.y { score++; placeFood(); } else { snake.pop(); }
-}
-
-reset();
+let W = 720;
+let H = 440;
+let win = S.window("pong", W, H, { headless: headless });
+let PH = 80;
+let lp = H / 2;
+let rp = H / 2;
+let bx = W / 2;
+let by = H / 2;
+let bvx = 280;
+let bvy = 140;
+let ls = 0;
+let rs = 0;
+let ai = true;
 let frame = 0;
+
+function serve(dir) {
+    bx = W / 2;
+    by = H / 2;
+    bvx = 280 * dir;
+    bvy = (frame % 2 == 0 ? 1 : -1) * 140;
+}
+
 win.run((dt, events) => {
     for let e of events {
-        if e.type != "key" || !e.down { continue; }
-        if (e.key == "Left" || e.key == "a") && dir.x != 1 { dir = { x: -1, y: 0 }; }
-        if (e.key == "Right" || e.key == "d") && dir.x != -1 { dir = { x: 1, y: 0 }; }
-        if (e.key == "Up" || e.key == "w") && dir.y != 1 { dir = { x: 0, y: -1 }; }
-        if (e.key == "Down" || e.key == "s") && dir.y != -1 { dir = { x: 0, y: 1 }; }
-        if e.key == "r" { reset(); }
-        if e.key == "Escape" { return false; }
+        if e.type == "key" && e.down {
+            if e.key == "Escape" { return false; }
+            if e.key == "1" { ai = !ai; }
+        }
     }
-    acc += headless ? 0.09 : dt;   // headless: one move per frame
-    while acc > 0.09 {
-        acc -= 0.09;
-        if !dead { if headless { autopilot(); } advance(); }
+    if win.keyDown("w") { lp -= 360 * dt; }
+    if win.keyDown("s") { lp += 360 * dt; }
+    if ai {
+        if rp < by - 8 { rp += 250 * dt; }
+        if rp > by + 8 { rp -= 250 * dt; }
+    } else {
+        if win.keyDown("Up") { rp -= 360 * dt; }
+        if win.keyDown("Down") { rp += 360 * dt; }
     }
-    win.clear("#101820");
-    win.color("#e94560"); win.fillRect(food.x * CELL + 3, food.y * CELL + 3, CELL - 6, CELL - 6);
-    let i = 0;
-    for let s of snake {
-        win.color(i == 0 ? "#b8f27c" : "#4caf50");
-        win.fillRect(s.x * CELL + 1, s.y * CELL + 1, CELL - 2, CELL - 2);
-        i++;
+    lp = Std.Math.max(PH / 2, Std.Math.min(H - PH / 2, lp));
+    rp = Std.Math.max(PH / 2, Std.Math.min(H - PH / 2, rp));
+
+    bx += bvx * dt;
+    by += bvy * dt;
+    if by < 6 { by = 6; bvy = Std.Math.abs(bvy); S.beep(300, 30); }
+    if by > H - 6 { by = H - 6; bvy = -Std.Math.abs(bvy); S.beep(300, 30); }
+    if bvx < 0 && bx < 34 && bx > 18 && Std.Math.abs(by - lp) < PH / 2 + 6 {
+        bvx = -bvx * 1.06;
+        bvy += (by - lp) * 4;
+        S.beep(520, 40);
     }
+    if bvx > 0 && bx > W - 34 && bx < W - 18 && Std.Math.abs(by - rp) < PH / 2 + 6 {
+        bvx = -bvx * 1.06;
+        bvy += (by - rp) * 4;
+        S.beep(520, 40);
+    }
+    if bx < -10 { rs++; serve(1); S.beep(180, 120); }
+    if bx > W + 10 { ls++; serve(-1); S.beep(180, 120); }
+
+    win.clear("#0b0e14");
+    win.color("#ffffff30");
+    for let y = 0; y < H; y += 24 { win.fillRect(W / 2 - 2, y, 4, 12); }
     win.color("white");
-    win.text(6, ROWS * CELL + 4, "score " + score + (dead ? "   GAME OVER - press R" : ""));
+    win.fillRect(18, lp - PH / 2, 10, PH);
+    win.fillRect(W - 28, rp - PH / 2, 10, PH);
+    win.fillCircle(bx, by, 7);
+    win.text(W / 2 - 80, 14, "" + ls, { scale: 3 });
+    win.text(W / 2 + 56, 14, "" + rs, { scale: 3 });
+    win.text(10, H - 20, ai ? "1: switch to two players" : "1: switch to computer");
     frame++;
     if maxFrames > 0 && frame >= maxFrames {
         if shot != null { win.screenshot(shot); }
-        Std.println("score:", score, "length:", snake.length);
         return false;
     }
-}, { fps: headless ? 1000 : 60 });
+}, { fps: 60 });

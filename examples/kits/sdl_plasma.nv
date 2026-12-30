@@ -1,0 +1,85 @@
+// Double pendulum with a fading trail. Click to drop it from a new angle, Space clears the trail.
+//   novac examples/kits/sdl_pendulum.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let W = 640;
+let H = 560;
+let win = S.window("double pendulum", W, H, { headless: headless });
+let g = 9.81;
+let L1 = 1.0;
+let L2 = 1.0;
+let M1 = 1.0;
+let M2 = 1.0;
+let a1 = 2.2;
+let a2 = 2.6;
+let w1 = 0;
+let w2 = 0;
+let scale = 130;
+let ox = W / 2;
+let oy = 200;
+let trail = [];
+let frame = 0;
+
+function accel() {
+    let d = a1 - a2;
+    let den = 2 * M1 + M2 - M2 * Std.Math.cos(2 * d);
+    let n1 = -g * (2 * M1 + M2) * Std.Math.sin(a1) - M2 * g * Std.Math.sin(a1 - 2 * a2) - 2 * Std.Math.sin(d) * M2 * (w2 * w2 * L2 + w1 * w1 * L1 * Std.Math.cos(d));
+    let n2 = 2 * Std.Math.sin(d) * (w1 * w1 * L1 * (M1 + M2) + g * (M1 + M2) * Std.Math.cos(a1) + w2 * w2 * L2 * M2 * Std.Math.cos(d));
+    return [n1 / (L1 * den), n2 / (L2 * den)];
+}
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down {
+            if e.key == "Escape" { return false; }
+            if e.key == "Space" { trail = []; }
+        }
+        if e.type == "click" && e.down {
+            a1 = Std.Math.atan2(e.x - ox, e.y - oy);
+            a2 = a1 + 0.4;
+            w1 = 0;
+            w2 = 0;
+            trail = [];
+        }
+    }
+    // fixed small sub-steps for stability
+    let h = 0.004;
+    for let s = 0; s < 6; s++ {
+        let acc = accel();
+        w1 += acc[0] * h;
+        w2 += acc[1] * h;
+        a1 += w1 * h;
+        a2 += w2 * h;
+    }
+    let x1 = ox + Std.Math.sin(a1) * L1 * scale;
+    let y1 = oy + Std.Math.cos(a1) * L1 * scale;
+    let x2 = x1 + Std.Math.sin(a2) * L2 * scale;
+    let y2 = y1 + Std.Math.cos(a2) * L2 * scale;
+    trail.push([x2, y2]);
+    if trail.length > 260 { trail.shift(); }
+
+    win.clear("#0b0c14");
+    for let i = 1; i < trail.length; i++ {
+        let k = Std.Math.floor(255 * i / trail.length);
+        win.color(255 - k / 2, 90 + k / 2, 255, k);
+        win.line(trail[i - 1][0], trail[i - 1][1], trail[i][0], trail[i][1]);
+    }
+    win.color("#aab");
+    win.line(ox, oy, x1, y1);
+    win.line(x1, y1, x2, y2);
+    win.color("#ffcf5a");
+    win.fillCircle(x1, y1, 10);
+    win.color("#ff6a8a");
+    win.fillCircle(x2, y2, 10);
+    win.color("white");
+    win.fillCircle(ox, oy, 4);
+    win.text(10, 10, "click: drop from the cursor angle   Space: clear trail");
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 60 });

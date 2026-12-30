@@ -1,49 +1,82 @@
-// Bouncing balls with Std.SDL (native kit).   Install the kit once:  novac init kits sdl
-//   novac examples/kits/sdl_hello.nv                     open a window (close it or press Esc)
-//   novac examples/kits/sdl_hello.nv --headless --frames 120 --shot out.bmp     no window, for CI
+// Fireworks. Click to launch a rocket at the cursor, otherwise they go off on their own.
+//   novac examples/kits/sdl_fireworks.nv
 let S = Std.SDL;
 let headless = Cli.flags["headless"] == true;
 let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
 let shot = Cli.options["shot"];
 
-let W = 640;
-let H = 400;
-let win = S.window("novac + SDL", W, H, { headless: headless });
-let rng = Std.Random.createRng(7);
-let balls = [];
-let palette = ["red", "orange", "yellow", "lime", "cyan", "#6688ff", "pink", "white"];
-for let i = 0; i < 14; i++ {
-    balls.push({
-        x: rng.int(40, W - 40), y: rng.int(40, H - 40),
-        vx: rng.int(-220, 220), vy: rng.int(-220, 220),
-        r: rng.int(10, 28), c: palette[i % palette.length],
-    });
+let PI = 3.14159265358979;
+let W = 800;
+let H = 520;
+let win = S.window("fireworks", W, H, { headless: headless });
+let rng = Std.Random.createRng(21);
+let rockets = [];
+let sparks = [];
+let hues = ["#ff5555", "#ffaa33", "#ffee55", "#66ff88", "#55ddff", "#aa88ff", "#ff77dd", "#ffffff"];
+let frame = 0;
+let timer = 0;
+
+function launch(tx, ty) {
+    rockets.push({ x: rng.float(W * 0.25, W * 0.75), y: H, tx: tx, ty: ty, vx: 0, vy: -420, col: rng.choice(hues) });
+    let r = rockets[rockets.length - 1];
+    r.vx = (tx - r.x) / ((H - ty) / 420);
+    S.beep(220, 60);
 }
 
-let frame = 0;
+function burst(x, y, col) {
+    let n = rng.int(50, 90);
+    let kind = rng.int(0, 2);
+    for let i = 0; i < n; i++ {
+        let a = rng.float(0, 2 * PI);
+        let sp = kind == 1 ? 170 : rng.float(40, 190);
+        sparks.push({ x: x, y: y, vx: Std.Math.cos(a) * sp, vy: Std.Math.sin(a) * sp, life: rng.float(0.9, 1.6), col: kind == 2 ? rng.choice(hues) : col });
+    }
+    S.beep(90, 90);
+}
+
 win.run((dt, events) => {
     for let e of events {
         if e.type == "key" && e.down && e.key == "Escape" { return false; }
+        if e.type == "click" && e.down { launch(e.x, e.y); }
     }
-    win.clear("#12141f");
-    for let b of balls {
-        b.x += b.vx * dt;
-        b.y += b.vy * dt;
-        if b.x < b.r { b.x = b.r; b.vx = -b.vx; }
-        if b.x > W - b.r { b.x = W - b.r; b.vx = -b.vx; }
-        if b.y < b.r { b.y = b.r; b.vy = -b.vy; }
-        if b.y > H - b.r { b.y = H - b.r; b.vy = -b.vy; }
-        win.color(b.c);
-        win.fillCircle(b.x, b.y, b.r);
-        win.color("#ffffff40");
-        win.circle(b.x, b.y, b.r);
+    timer -= dt;
+    if timer <= 0 { timer = rng.float(0.2, 0.8); launch(rng.float(100, W - 100), rng.float(70, 240)); }
+
+    let keepR = [];
+    for let r of rockets {
+        r.x += r.vx * dt;
+        r.y += r.vy * dt;
+        if r.y <= r.ty { burst(r.x, r.y, r.col); } else { keepR.push(r); }
     }
-    win.color("white");
-    win.text(10, 10, "balls: " + balls.length + "   frame " + frame + "   (Esc quits)");
+    rockets = keepR;
+    let keepS = [];
+    for let s of sparks {
+        s.vy += 120 * dt;
+        s.vx *= 0.99;
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+        s.life -= dt;
+        if s.life > 0 { keepS.push(s); }
+    }
+    sparks = keepS;
+
+    win.color(6, 8, 18, 255);
+    win.fillRect(0, 0, W, H);
+    for let r of rockets {
+        win.color("white");
+        win.fillCircle(r.x, r.y, 2);
+        win.color("#ffaa4488");
+        win.line(r.x, r.y, r.x - r.vx * 0.04, r.y - r.vy * 0.04);
+    }
+    for let s of sparks {
+        win.color(s.col);
+        win.fillCircle(s.x, s.y, s.life > 0.4 ? 2 : 1);
+    }
+    win.color("#ffffff80");
+    win.text(10, 10, "click to launch   (" + sparks.length + " sparks)");
     frame++;
     if maxFrames > 0 && frame >= maxFrames {
         if shot != null { win.screenshot(shot); }
         return false;
     }
 }, { fps: 60 });
-Std.println("done after", frame, "frames");

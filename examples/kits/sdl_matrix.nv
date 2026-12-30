@@ -1,0 +1,85 @@
+// Conway's Game of Life. Click/drag to draw cells, Space pauses, R randomizes, C clears, +/- changes speed.
+//   novac examples/kits/sdl_life.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let CELL = 8;
+let COLS = 100;
+let ROWS = 60;
+let win = S.window("game of life", COLS * CELL, ROWS * CELL, { headless: headless });
+let rng = Std.Random.createRng(11);
+let grid = Std.Array.fill(COLS * ROWS, 0);
+let paused = false;
+let stepEvery = 4;
+let tick = 0;
+let frame = 0;
+
+function randomize() {
+    for let i = 0; i < COLS * ROWS; i++ { grid[i] = rng.float() < 0.25 ? 1 : 0; }
+}
+randomize();
+
+function lifeStep() {
+    let next = Std.Array.fill(COLS * ROWS, 0);
+    for let y = 0; y < ROWS; y++ {
+        for let x = 0; x < COLS; x++ {
+            let n = 0;
+            for let dy = -1; dy <= 1; dy++ {
+                for let dx = -1; dx <= 1; dx++ {
+                    if dx == 0 && dy == 0 { continue; }
+                    let xx = (x + dx + COLS) % COLS;
+                    let yy = (y + dy + ROWS) % ROWS;
+                    n += grid[yy * COLS + xx];
+                }
+            }
+            let alive = grid[y * COLS + x] == 1;
+            if (alive && (n == 2 || n == 3)) || (!alive && n == 3) { next[y * COLS + x] = 1; }
+        }
+    }
+    grid = next;
+}
+
+function paint(mx, my, v) {
+    let x = Std.Math.floor(mx / CELL);
+    let y = Std.Math.floor(my / CELL);
+    if x >= 0 && x < COLS && y >= 0 && y < ROWS { grid[y * COLS + x] = v; }
+}
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down {
+            if e.key == "Escape" { return false; }
+            if e.key == "Space" { paused = !paused; }
+            if e.key == "r" { randomize(); }
+            if e.key == "c" { grid = Std.Array.fill(COLS * ROWS, 0); }
+            if e.key == "=" || e.key == "+" { stepEvery = Std.Math.max(1, stepEvery - 1); }
+            if e.key == "-" { stepEvery = stepEvery + 1; }
+        }
+    }
+    let m = win.mouse();
+    if m.left { paint(m.x, m.y, 1); }
+    if m.right { paint(m.x, m.y, 0); }
+    tick++;
+    if !paused && tick % stepEvery == 0 { lifeStep(); }
+
+    win.clear("#101018");
+    win.color("#7CFC9A");
+    let pop = 0;
+    for let y = 0; y < ROWS; y++ {
+        for let x = 0; x < COLS; x++ {
+            if grid[y * COLS + x] == 1 {
+                win.fillRect(x * CELL, y * CELL, CELL - 1, CELL - 1);
+                pop++;
+            }
+        }
+    }
+    win.color("white");
+    win.text(6, 4, "population " + pop + (paused ? "  [paused]" : ""));
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 30 });

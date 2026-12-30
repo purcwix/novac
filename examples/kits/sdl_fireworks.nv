@@ -1,0 +1,71 @@
+// Analog + digital clock using the real local time.
+//   novac examples/kits/sdl_clock.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let PI = 3.14159265358979;
+let W = 480;
+let H = 520;
+let win = S.window("clock", W, H, { headless: headless });
+let cx = W / 2;
+let cy = 240;
+let R = 200;
+let frame = 0;
+
+function hand(angle, len, width, col) {
+    win.color(col);
+    let ex = cx + Std.Math.sin(angle) * len;
+    let ey = cy - Std.Math.cos(angle) * len;
+    for let o = -width; o <= width; o++ {
+        win.line(cx + o, cy, ex + o, ey);
+        win.line(cx, cy + o, ex, ey + o);
+    }
+}
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down && e.key == "Escape" { return false; }
+    }
+    let t = Std.Date.parts(Std.Date.now());
+    let h = (t.hour % 12) + t.minute / 60;
+    let mi = t.minute + t.second / 60;
+    let s = t.second;
+    let sm = s;
+
+    win.clear("#14161f");
+    win.color("#2a2f45");
+    win.fillCircle(cx, cy, R + 12);
+    win.color("#0d0f16");
+    win.fillCircle(cx, cy, R);
+    for let i = 0; i < 60; i++ {
+        let a = i / 60 * 2 * PI;
+        let inner = i % 5 == 0 ? R - 22 : R - 10;
+        win.color(i % 5 == 0 ? "white" : "#667");
+        win.line(cx + Std.Math.sin(a) * inner, cy - Std.Math.cos(a) * inner,
+                 cx + Std.Math.sin(a) * (R - 3), cy - Std.Math.cos(a) * (R - 3));
+    }
+    for let n = 1; n <= 12; n++ {
+        let a = n / 12 * 2 * PI;
+        let label = "" + n;
+        win.text(cx + Std.Math.sin(a) * (R - 44) - 4 * label.length, cy - Std.Math.cos(a) * (R - 44) - 8, label, { color: "#cfd3ff" });
+    }
+    hand(h / 12 * 2 * PI, R * 0.5, 2, "#e8e8ff");
+    hand(mi / 60 * 2 * PI, R * 0.75, 1, "#9fb0ff");
+    hand(Std.Math.floor(sm) / 60 * 2 * PI, R * 0.85, 0, "#ff5560");
+    win.color("#ff5560");
+    win.fillCircle(cx, cy, 6);
+
+    let hh = Std.Math.floor(h);
+    if hh == 0 { hh = 12; }
+    let mm = Std.Math.floor(mi);
+    let ss = Std.Math.floor(s);
+    let txt = (hh < 10 ? "0" : "") + hh + ":" + (mm < 10 ? "0" : "") + mm + ":" + (ss < 10 ? "0" : "") + ss;
+    win.text(cx - 12 * txt.length / 2 * 2, 475, txt, { scale: 3, color: "white" });
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 30 });

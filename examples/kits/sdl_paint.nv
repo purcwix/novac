@@ -1,36 +1,807 @@
-// Mouse painting. Left button draws, number keys 1-6 change colour, [ ] change brush size, C clears, S saves paint.bmp.
+
+// Novac Paint 2.3
+// Expanded toolbox, bucket, eyedropper, spray,
+// selection, movement and live shape previews.
+
 let S = Std.SDL;
-let headless = Cli.flags["headless"] == true;
-let win = S.window("Paint", 640, 420, { headless: headless });
-let colors = ["white", "red", "orange", "yellow", "lime", "cyan"];
-let current = 0;
-let size = 6;
-let down = false;
-let last = null;
-win.clear("#1b1b25");
-let frames = 0;
-win.run((dt, events) => {
-    for let e of events {
-        if e.type == "click" && e.button == "left" { down = e.down; last = e.down ? { x: e.x, y: e.y } : null; }
-        if e.type == "mouse" && down {
-            win.color(colors[current]);
-            if last != null { win.line(last.x, last.y, e.x, e.y, size); }
-            win.fillCircle(e.x, e.y, size / 2);
-            last = { x: e.x, y: e.y };
-        }
-        if e.type == "key" && e.down {
-            if e.key >= "1" && e.key <= "6" { current = Std.int(e.key) - 1; }
-            if e.key == "[" && size > 2 { size -= 2; }
-            if e.key == "]" && size < 40 { size += 2; }
-            if e.key == "c" { win.clear("#1b1b25"); }
-            if e.key == "s" { win.screenshot("paint.bmp"); Std.println("saved paint.bmp"); }
-            if e.key == "Escape" { return false; }
+let win = S.window("Novac Paint 2.3", 1000, 700, { resizable: true });
+
+let W = 1000;
+let H = 700;
+let canvasTop = 180;
+let canvasBottom = 660;
+
+let bg = "#ffffff";
+let currentColor = "#000000";
+let brushSize = 5;
+let tool = "pencil";
+let mirror = false;
+let drawing = false;
+
+let startX = 0;
+let startY = 0;
+let lastX = 0;
+let lastY = 0;
+let mouseX = 0;
+let mouseY = 0;
+
+let selectionActive = false;
+let selectionX1 = 0;
+let selectionY1 = 0;
+let selectionX2 = 0;
+let selectionY2 = 0;
+let selectedOps = [];
+let moveDragging = false;
+let moveLastX = 0;
+let moveLastY = 0;
+
+let operations = [];
+
+let colors = [
+    "#000000", "#ffffff", "#808080", "#c0c0c0",
+    "#800000", "#ff0000", "#808000", "#ffff00",
+    "#008000", "#00ff00", "#008080", "#00ffff",
+    "#000080", "#0000ff", "#800080", "#ff00ff",
+    "#ff8000", "#804000", "#ffc0cb", "#a0d0ff"
+];
+
+let tools = [
+    "select", "move", "pencil", "brush",
+    "eraser", "bucket", "eyedropper", "spray",
+    "line", "rect", "ellipse", "fillrect",
+    "fillellipse", "triangle", "filltriangle", "text"
+];
+
+let toolNames = [
+    "Select", "Move", "Pencil", "Brush",
+    "Eraser", "Bucket", "Picker", "Spray",
+    "Line", "Rectangle", "Ellipse", "Fill Rect",
+    "Fill Ellipse", "Triangle", "Fill Tri", "Text"
+];
+
+// --------------------------------------------------
+// UI
+// --------------------------------------------------
+
+function drawButton(x, y, w, h, label, active) {
+    win.color(active ? "#b8d8ff" : "#eeeeee");
+    win.fillRect(x, y, w, h);
+
+    win.color(active ? "#2864a0" : "#888888");
+    win.rect(x, y, w, h);
+
+    win.color("#202020");
+    win.text(x + 7, y + 8, label);
+}
+
+function drawUI() {
+    win.color("#dedede");
+    win.fillRect(0, 0, W, canvasTop);
+
+    // Four columns, four rows.
+    for let i = 0; i < tools.length; i++ {
+        let bx = 5 + (i % 4) * 145;
+        let by = 5 + Std.int(i / 4) * 33;
+
+        drawButton(
+            bx, by, 137, 29,
+            toolNames[i], tool == tools[i]
+        );
+    }
+
+    // Dedicated palette area.
+    win.color("#c9c9c9");
+    win.fillRect(5, 140, 300, 35);
+
+    for let i = 0; i < colors.length; i++ {
+        let x = 7 + (i % 10) * 29;
+        let y = 142 + Std.int(i / 10) * 15;
+
+        win.color(colors[i]);
+        win.fillRect(x, y, 24, 13);
+
+        win.color("#555555");
+        win.rect(x, y, 24, 13);
+
+        if currentColor == colors[i] {
+            win.color("#0088ff");
+            win.rect(x - 2, y - 2, 28, 17);
         }
     }
-    // palette bar drawn over the canvas without erasing it (the window keeps its contents between frames)
-    win.color("#00000099"); win.fillRect(0, 0, 640, 20);
-    win.color(colors[current]); win.fillRect(4, 3, 14, 14);
-    win.color("white"); win.text(26, 3, "brush " + size + "   1-6 colour  [ ] size  C clear  S save  Esc quit");
-    frames++;
-    if headless && frames >= 3 { return false; }
+
+    // Settings are to the right of the palette.
+    win.color("#222222");
+    win.text(330, 145, "Size: " + brushSize);
+    win.text(330, 163, "Mirror: " + (mirror ? "ON" : "OFF"));
+
+    win.text(480, 145, "Selected: " + selectedOps.length);
+    win.text(480, 163, "Keys: + - M C F S");
+
+    win.color("#dedede");
+    win.fillRect(0, 660, W, 40);
+
+    win.color("#222222");
+    win.text(8, 674,
+        "Tool: " + tool +
+        "   Size: " + brushSize +
+        "   Colour: " + currentColor
+    );
+
+    win.text(700, 674, "S: Save   C: Clear   F: Fill   Esc: Quit");
+}
+
+// --------------------------------------------------
+// Drawing primitives
+// --------------------------------------------------
+
+function drawSegment(x1, y1, x2, y2, segmentTool, col, size, mirrored) {
+    if segmentTool == "eraser" {
+        win.color(bg);
+        win.line(x1, y1, x2, y2, size * 2);
+        win.fillCircle(x2, y2, size);
+    } else {
+        win.color(col);
+
+        if segmentTool == "brush" {
+            win.line(x1, y1, x2, y2, size * 3);
+            win.fillCircle(x2, y2, size * 1.5);
+        } else {
+            win.line(x1, y1, x2, y2, size);
+            win.fillCircle(x2, y2, size / 2);
+        }
+    }
+
+    if mirrored {
+        let mx1 = W - x1;
+        let mx2 = W - x2;
+
+        if segmentTool == "eraser" {
+            win.color(bg);
+            win.line(mx1, y1, mx2, y2, size * 2);
+            win.fillCircle(mx2, y2, size);
+        } else {
+            win.color(col);
+
+            if segmentTool == "brush" {
+                win.line(mx1, y1, mx2, y2, size * 3);
+                win.fillCircle(mx2, y2, size * 1.5);
+            } else {
+                win.line(mx1, y1, mx2, y2, size);
+                win.fillCircle(mx2, y2, size / 2);
+            }
+        }
+    }
+}
+
+function drawShape(x1, y1, x2, y2, shapeTool, col, size, mirrored) {
+    let left = x1 < x2 ? x1 : x2;
+    let top = y1 < y2 ? y1 : y2;
+    let width = Std.Math.abs(x2 - x1);
+    let height = Std.Math.abs(y2 - y1);
+
+    win.color(col);
+
+    if shapeTool == "line" {
+        win.line(x1, y1, x2, y2, size);
+    }
+
+    if shapeTool == "rect" {
+        win.rect(left, top, width, height, size);
+    }
+
+    if shapeTool == "fillrect" {
+        win.fillRect(left, top, width, height);
+    }
+
+    if shapeTool == "ellipse" {
+        win.ellipse(left, top, width, height, size);
+    }
+
+    if shapeTool == "fillellipse" {
+        win.fillEllipse(left, top, width, height);
+    }
+
+    if shapeTool == "triangle" {
+        win.triangle(
+            x1, y2,
+            x1 + (x2 - x1) / 2, y1,
+            x2, y2, size
+        );
+    }
+
+    if shapeTool == "filltriangle" {
+        win.fillTriangle(
+            x1, y2,
+            x1 + (x2 - x1) / 2, y1,
+            x2, y2
+        );
+    }
+
+    if mirrored {
+        let mx1 = W - x1;
+        let mx2 = W - x2;
+
+        if shapeTool == "line" {
+            win.line(mx1, y1, mx2, y2, size);
+        }
+
+        if shapeTool == "rect" {
+            win.rect(W - left - width, top, width, height, size);
+        }
+
+        if shapeTool == "fillrect" {
+            win.fillRect(W - left - width, top, width, height);
+        }
+
+        if shapeTool == "ellipse" {
+            win.ellipse(W - left - width, top, width, height, size);
+        }
+
+        if shapeTool == "fillellipse" {
+            win.fillEllipse(W - left - width, top, width, height);
+        }
+
+        if shapeTool == "triangle" {
+            win.triangle(
+                mx1, y2,
+                mx1 + (mx2 - mx1) / 2, y1,
+                mx2, y2, size
+            );
+        }
+
+        if shapeTool == "filltriangle" {
+            win.fillTriangle(
+                mx1, y2,
+                mx1 + (mx2 - mx1) / 2, y1,
+                mx2, y2
+            );
+        }
+    }
+}
+
+// --------------------------------------------------
+// Operation history
+// --------------------------------------------------
+
+function paint(x, y) {
+    operations.push({
+        kind: "segment",
+        x1: lastX,
+        y1: lastY,
+        x2: x,
+        y2: y,
+        tool: tool,
+        color: currentColor,
+        size: brushSize,
+        mirror: mirror
+    });
+
+    drawSegment(
+        lastX, lastY, x, y,
+        tool, currentColor, brushSize, mirror
+    );
+
+    lastX = x;
+    lastY = y;
+}
+
+function commitShape(x, y) {
+    operations.push({
+        kind: "shape",
+        x1: startX,
+        y1: startY,
+        x2: x,
+        y2: y,
+        tool: tool,
+        color: currentColor,
+        size: brushSize,
+        mirror: mirror
+    });
+}
+
+function redrawCanvas() {
+    win.color(bg);
+    win.fillRect(0, canvasTop, W, canvasBottom - canvasTop);
+
+    for let i = 0; i < operations.length; i++ {
+        let op = operations[i];
+
+        if op.kind == "segment" {
+            drawSegment(
+                op.x1, op.y1, op.x2, op.y2,
+                op.tool, op.color, op.size, op.mirror
+            );
+        }
+
+        if op.kind == "shape" {
+            drawShape(
+                op.x1, op.y1, op.x2, op.y2,
+                op.tool, op.color, op.size, op.mirror
+            );
+        }
+
+        if op.kind == "pixel" {
+            win.color(op.color);
+            win.point(op.x, op.y);
+        }
+
+        if op.kind == "spray" {
+            win.color(op.color);
+            win.point(op.x, op.y);
+        }
+
+        if op.kind == "text" {
+            win.color(op.color);
+            win.text(op.x, op.y, op.value);
+        }
+    }
+}
+
+// --------------------------------------------------
+// Bucket
+// --------------------------------------------------
+
+// Uses pixel(x,y) as the canvas colour-reading operation.
+// Uses point(x,y) to write individual pixels.
+
+function bucketFill(sx, sy) {
+    let target = win.pixel(sx, sy);
+
+    if target == currentColor {
+        return;
+    }
+
+    let stack = [];
+    let visited = [];
+
+    stack.push({ x: sx, y: sy });
+
+    let steps = 0;
+
+    while stack.length > 0 && steps < 100000 {
+        let p = stack[stack.length - 1];
+        stack.length -= 1;
+
+        let x = p.x;
+        let y = p.y;
+
+        if x < 0 || x >= W || y < canvasTop || y >= canvasBottom {
+            steps += 1;
+            continue;
+        }
+
+        if win.pixel(x, y) != target {
+            steps += 1;
+            continue;
+        }
+
+        win.color(currentColor);
+        win.point(x, y);
+
+        operations.push({
+            kind: "pixel",
+            x: x,
+            y: y,
+            color: currentColor
+        });
+
+        stack.push({ x: x + 1, y: y });
+        stack.push({ x: x - 1, y: y });
+        stack.push({ x: x, y: y + 1 });
+        stack.push({ x: x, y: y - 1 });
+
+        steps += 1;
+    }
+
+    redrawCanvas();
+}
+
+// --------------------------------------------------
+// Selection
+// --------------------------------------------------
+
+function drawSelection() {
+    if !selectionActive {
+        return;
+    }
+
+    let left = selectionX1 < selectionX2 ? selectionX1 : selectionX2;
+    let top = selectionY1 < selectionY2 ? selectionY1 : selectionY2;
+
+    let width = Std.Math.abs(selectionX2 - selectionX1);
+    let height = Std.Math.abs(selectionY2 - selectionY1);
+
+    win.color("#0088ff");
+    win.rect(left, top, width, height, 2);
+}
+
+function selectOperations() {
+    selectedOps = [];
+
+    let left = selectionX1 < selectionX2 ? selectionX1 : selectionX2;
+    let right = selectionX1 > selectionX2 ? selectionX1 : selectionX2;
+    let top = selectionY1 < selectionY2 ? selectionY1 : selectionY2;
+    let bottom = selectionY1 > selectionY2 ? selectionY1 : selectionY2;
+
+    for let i = 0; i < operations.length; i++ {
+        let op = operations[i];
+
+        let cx = (op.x1 + op.x2) / 2;
+        let cy = (op.y1 + op.y2) / 2;
+
+        if cx >= left && cx <= right &&
+           cy >= top && cy <= bottom {
+            selectedOps.push(i);
+        }
+    }
+}
+
+function moveSelection(dx, dy) {
+    for let i = 0; i < selectedOps.length; i++ {
+        let op = operations[selectedOps[i]];
+
+        if op.x1 != null {
+            op.x1 += dx;
+            op.x2 += dx;
+            op.y1 += dy;
+            op.y2 += dy;
+        }
+
+        if op.x != null {
+            op.x += dx;
+            op.y += dy;
+        }
+    }
+
+    selectionX1 += dx;
+    selectionX2 += dx;
+    selectionY1 += dy;
+    selectionY2 += dy;
+
+    redrawCanvas();
+}
+
+// --------------------------------------------------
+// Eyedropper
+// --------------------------------------------------
+
+function pickColor(x, y) {
+    currentColor = win.pixel(x, y);
+}
+
+// --------------------------------------------------
+// Spray
+// --------------------------------------------------
+
+function sprayAt(x, y) {
+    let radius = brushSize * 3;
+
+    win.color(currentColor);
+
+    for let i = 0; i < brushSize * 5; i++ {
+        let dx = (i * 17) % (radius * 2 + 1) - radius;
+        let dy = (i * 31) % (radius * 2 + 1) - radius;
+
+        if dx * dx + dy * dy <= radius * radius {
+            let px = x + dx;
+            let py = y + dy;
+
+            if px >= 0 && px < W &&
+               py >= canvasTop && py < canvasBottom {
+                win.point(px, py);
+
+                operations.push({
+                    kind: "spray",
+                    x: px,
+                    y: py,
+                    color: currentColor
+                });
+            }
+        }
+    }
+}
+
+// --------------------------------------------------
+// Initialization
+// --------------------------------------------------
+
+win.color(bg);
+win.clear(bg);
+redrawCanvas();
+drawUI();
+
+// --------------------------------------------------
+// Main loop
+// --------------------------------------------------
+
+win.run((dt, events) => {
+    for let e of events {
+
+        if e.type == "click" {
+
+            if e.down {
+                let x = e.x;
+                let y = e.y;
+
+                // Tool buttons.
+                if y >= 5 && y <= 133 {
+                    for let i = 0; i < tools.length; i++ {
+                        let bx = 5 + (i % 4) * 145;
+                        let by = 5 + Std.int(i / 4) * 33;
+
+                        if x >= bx && x <= bx + 137 &&
+                           y >= by && y <= by + 29 {
+                            tool = tools[i];
+                        }
+                    }
+                }
+
+                // Palette.
+                if y >= 142 && y <= 170 &&
+                   x >= 7 && x <= 296 {
+                    let col = Std.int((x - 7) / 29);
+                    let row = Std.int((y - 142) / 15);
+                    let index = row * 10 + col;
+
+                    if index >= 0 && index < colors.length {
+                        currentColor = colors[index];
+                    }
+                }
+
+                // Canvas actions.
+                if y >= canvasTop && y < canvasBottom {
+
+                    if tool == "bucket" {
+                        bucketFill(x, y);
+                    }
+
+                    if tool == "eyedropper" {
+                        pickColor(x, y);
+                    }
+
+                    if tool == "select" {
+                        selectionX1 = x;
+                        selectionY1 = y;
+                        selectionX2 = x;
+                        selectionY2 = y;
+
+                        selectionActive = true;
+                        drawing = true;
+                        selectedOps = [];
+                    }
+
+                    if tool == "move" {
+                        if selectionActive && selectedOps.length > 0 {
+                            drawing = true;
+                            moveDragging = true;
+                            moveLastX = x;
+                            moveLastY = y;
+                        }
+                    }
+
+                    if tool == "pencil" ||
+                       tool == "brush" ||
+                       tool == "eraser" ||
+                       tool == "spray" ||
+                       tool == "line" ||
+                       tool == "rect" ||
+                       tool == "ellipse" ||
+                       tool == "fillrect" ||
+                       tool == "fillellipse" ||
+                       tool == "triangle" ||
+                       tool == "filltriangle" {
+
+                        drawing = true;
+
+                        startX = x;
+                        startY = y;
+                        lastX = x;
+                        lastY = y;
+
+                        if tool == "pencil" ||
+                           tool == "brush" ||
+                           tool == "eraser" {
+                            paint(x, y);
+                        }
+
+                        if tool == "spray" {
+                            sprayAt(x, y);
+                        }
+                    }
+                }
+            }
+
+            if !e.down && drawing {
+                let x = e.x;
+                let y = e.y;
+
+                if y < canvasTop {
+                    y = canvasTop;
+                }
+
+                if y >= canvasBottom {
+                    y = canvasBottom - 1;
+                }
+
+                if tool == "select" {
+                    selectionX2 = x;
+                    selectionY2 = y;
+
+                    selectOperations();
+                    drawing = false;
+                }
+
+                if tool == "move" {
+                    moveDragging = false;
+                    drawing = false;
+                }
+
+                if tool == "line" ||
+                   tool == "rect" ||
+                   tool == "ellipse" ||
+                   tool == "fillrect" ||
+                   tool == "fillellipse" ||
+                   tool == "triangle" ||
+                   tool == "filltriangle" {
+
+                    commitShape(x, y);
+                    drawing = false;
+                }
+
+                if tool == "pencil" ||
+                   tool == "brush" ||
+                   tool == "eraser" ||
+                   tool == "spray" {
+                    drawing = false;
+                }
+
+                lastX = -1;
+                redrawCanvas();
+            }
+        }
+
+        // Mouse movement.
+        if e.type == "mouse" && drawing {
+            mouseX = e.x;
+            mouseY = e.y;
+
+            if mouseX < 0 { mouseX = 0; }
+            if mouseX >= W { mouseX = W - 1; }
+            if mouseY < canvasTop { mouseY = canvasTop; }
+            if mouseY >= canvasBottom { mouseY = canvasBottom - 1; }
+
+            if tool == "pencil" ||
+               tool == "brush" ||
+               tool == "eraser" {
+                paint(mouseX, mouseY);
+            }
+
+            if tool == "spray" {
+                sprayAt(mouseX, mouseY);
+            }
+
+            if tool == "select" {
+                selectionX2 = mouseX;
+                selectionY2 = mouseY;
+
+                redrawCanvas();
+                drawSelection();
+            }
+
+            if tool == "move" && moveDragging {
+                let dx = mouseX - moveLastX;
+                let dy = mouseY - moveLastY;
+
+                moveSelection(dx, dy);
+
+                moveLastX = mouseX;
+                moveLastY = mouseY;
+            }
+
+            if tool == "line" ||
+               tool == "rect" ||
+               tool == "ellipse" ||
+               tool == "fillrect" ||
+               tool == "fillellipse" ||
+               tool == "triangle" ||
+               tool == "filltriangle" {
+
+                redrawCanvas();
+
+                drawShape(
+                    startX, startY,
+                    mouseX, mouseY,
+                    tool, currentColor,
+                    brushSize, mirror
+                );
+            }
+        }
+
+        // Keyboard.
+        if e.type == "key" && e.down {
+
+            if e.key == "+" || e.key == "=" {
+                if brushSize < 60 {
+                    brushSize += 1;
+                }
+            }
+
+            if e.key == "-" {
+                if brushSize > 1 {
+                    brushSize -= 1;
+                }
+            }
+
+            if e.key == "m" {
+                mirror = !mirror;
+            }
+
+            if e.key == "c" {
+                operations = [];
+                selectedOps = [];
+                selectionActive = false;
+                redrawCanvas();
+            }
+
+            if e.key == "f" {
+                operations = [];
+
+                operations.push({
+                    kind: "shape",
+                    x1: 0,
+                    y1: canvasTop,
+                    x2: W,
+                    y2: canvasBottom,
+                    tool: "fillrect",
+                    color: currentColor,
+                    size: 1,
+                    mirror: false
+                });
+
+                redrawCanvas();
+            }
+
+            if e.key == "Delete" && selectionActive {
+                let remaining = [];
+
+                for let i = 0; i < operations.length; i++ {
+                    let selected = false;
+
+                    for let j = 0; j < selectedOps.length; j++ {
+                        if selectedOps[j] == i {
+                            selected = true;
+                        }
+                    }
+
+                    if !selected {
+                        remaining.push(operations[i]);
+                    }
+                }
+
+                operations = remaining;
+                selectedOps = [];
+                selectionActive = false;
+
+                redrawCanvas();
+            }
+
+            if e.key == "s" {
+                win.screenshot("novac_paint.bmp");
+                Std.println("Saved novac_paint.bmp");
+            }
+
+            if e.key == "Escape" {
+                return false;
+            }
+        }
+    }
+
+    redrawCanvas();
+
+    if selectionActive {
+        drawSelection();
+    }
+
+    drawUI();
+
 }, { fps: 60 });

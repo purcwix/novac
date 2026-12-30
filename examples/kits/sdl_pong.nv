@@ -1,0 +1,71 @@
+// Playable piano. Bottom row Z X C V B N M , . / = white keys, row above S D G H J L ; = black keys. Click keys too.
+// Needs an audio device (it uses Std.SDL.beep), and does nothing audible in headless mode.
+//   novac examples/kits/sdl_piano.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let W = 760;
+let H = 300;
+let win = S.window("piano", W, H, { headless: headless });
+let whiteKeys = ["z", "x", "c", "v", "b", "n", "m", ",", ".", "/"];
+let whiteNotes = [0, 2, 4, 5, 7, 9, 11, 12, 14, 16];
+let blackKeys = ["s", "d", "", "g", "h", "j", "", "l", ";", ""];
+let blackNotes = [1, 3, -1, 6, 8, 10, -1, 13, 15, -1];
+let lit = {};
+let KW = 70;
+let frame = 0;
+
+function freq(semi) { return 261.63 * Std.Math.pow(2, semi / 12); }
+
+function play(semi) {
+    S.beep(freq(semi), 350, 0.25);
+    lit["" + semi] = 0.35;
+}
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down && !e.repeat {
+            if e.key == "Escape" { return false; }
+            for let i = 0; i < whiteKeys.length; i++ {
+                if e.key == whiteKeys[i] { play(whiteNotes[i]); }
+                if blackKeys[i] != "" && e.key == blackKeys[i] { play(blackNotes[i]); }
+            }
+        }
+        if e.type == "click" && e.down && e.y > 40 {
+            let i = Std.Math.floor(e.x / KW);
+            let bi = -1;
+            if e.y < 170 {
+                // black keys sit on the boundary between white keys
+                let near = Std.Math.floor((e.x + KW / 2) / KW) - 1;
+                if near >= 0 && near < 9 && blackNotes[near] >= 0 && Std.Math.abs(e.x - (near + 1) * KW) < 22 { bi = near; }
+            }
+            if bi >= 0 { play(blackNotes[bi]); } else if i < whiteNotes.length { play(whiteNotes[i]); }
+        }
+    }
+    for let k of lit.keys() { if lit[k] > 0 { lit[k] -= dt; } }
+    win.clear("#14141c");
+    for let i = 0; i < whiteNotes.length; i++ {
+        let isOn = lit["" + whiteNotes[i]] != null && lit["" + whiteNotes[i]] > 0;
+        win.color(isOn ? "#8fd0ff" : "#f4f4f4");
+        win.fillRect(i * KW + 2, 40, KW - 4, 240);
+        win.color("#555");
+        win.text(i * KW + KW / 2 - 4, 258, whiteKeys[i]);
+    }
+    for let i = 0; i < blackNotes.length; i++ {
+        if blackNotes[i] < 0 { continue; }
+        let isOn = lit["" + blackNotes[i]] != null && lit["" + blackNotes[i]] > 0;
+        win.color(isOn ? "#3d8bd6" : "#1b1b1b");
+        win.fillRect((i + 1) * KW - 22, 40, 44, 140);
+        win.color("#bbb");
+        win.text((i + 1) * KW - 4, 150, blackKeys[i]);
+    }
+    win.color("white");
+    win.text(10, 12, "play with the keyboard or click the keys");
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 60 });

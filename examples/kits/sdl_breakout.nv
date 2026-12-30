@@ -1,0 +1,162 @@
+// Asteroids. Left/Right rotate, Up thrusts, Space fires, R restarts.
+//   novac examples/kits/sdl_asteroids.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let PI = 3.14159265358979;
+let W = 760;
+let H = 520;
+let win = S.window("asteroids", W, H, { headless: headless });
+let rng = Std.Random.createRng(31);
+let ship = null;
+let rocks = [];
+let bullets = [];
+let score = 0;
+let lives = 3;
+let cool = 0;
+let invuln = 0;
+let level = 1;
+let frame = 0;
+
+function wrap(o) {
+    if o.x < -30 { o.x += W + 60; }
+    if o.x > W + 30 { o.x -= W + 60; }
+    if o.y < -30 { o.y += H + 60; }
+    if o.y > H + 30 { o.y -= H + 60; }
+}
+
+function makeRock(x, y, size) {
+    let shape = [];
+    let n = 11;
+    for let i = 0; i < n; i++ { shape.push(rng.float(0.72, 1.18)); }
+    let a = rng.float(0, 2 * PI);
+    let sp = rng.float(25, 70) * (4 - size) * 0.6 + 20;
+    return { x: x, y: y, vx: Std.Math.cos(a) * sp, vy: Std.Math.sin(a) * sp, size: size, rot: 0, spin: rng.float(-1, 1), shape: shape };
+}
+
+function startLevel() {
+    rocks = [];
+    for let i = 0; i < 3 + level; i++ {
+        let side = rng.int(0, 1);
+        rocks.push(makeRock(side == 0 ? rng.float(0, 120) : rng.float(W - 120, W), rng.float(0, H), 3));
+    }
+}
+
+function reset() {
+    ship = { x: W / 2, y: H / 2, vx: 0, vy: 0, a: -PI / 2 };
+    bullets = [];
+    score = 0;
+    lives = 3;
+    level = 1;
+    invuln = 2;
+    startLevel();
+}
+reset();
+
+function rockR(r) { return r.size * 14; }
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down {
+            if e.key == "Escape" { return false; }
+            if e.key == "r" { reset(); }
+        }
+    }
+    if ship != null {
+        if win.keyDown("Left") { ship.a -= 4 * dt; }
+        if win.keyDown("Right") { ship.a += 4 * dt; }
+        if win.keyDown("Up") {
+            ship.vx += Std.Math.cos(ship.a) * 220 * dt;
+            ship.vy += Std.Math.sin(ship.a) * 220 * dt;
+        }
+        ship.vx *= 0.995;
+        ship.vy *= 0.995;
+        ship.x += ship.vx * dt;
+        ship.y += ship.vy * dt;
+        wrap(ship);
+        cool -= dt;
+        if win.keyDown("Space") && cool <= 0 {
+            cool = 0.22;
+            bullets.push({ x: ship.x + Std.Math.cos(ship.a) * 14, y: ship.y + Std.Math.sin(ship.a) * 14, vx: Std.Math.cos(ship.a) * 420 + ship.vx, vy: Std.Math.sin(ship.a) * 420 + ship.vy, life: 1.1 });
+            S.beep(900, 25);
+        }
+        if invuln > 0 { invuln -= dt; }
+    }
+    let nb = [];
+    for let b of bullets {
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        b.life -= dt;
+        wrap(b);
+        if b.life > 0 { nb.push(b); }
+    }
+    bullets = nb;
+    let newRocks = [];
+    for let r of rocks {
+        r.x += r.vx * dt;
+        r.y += r.vy * dt;
+        r.rot += r.spin * dt;
+        wrap(r);
+        let hit = false;
+        for let b of bullets {
+            if b.life > 0 && (b.x - r.x) * (b.x - r.x) + (b.y - r.y) * (b.y - r.y) < rockR(r) * rockR(r) {
+                b.life = 0;
+                hit = true;
+                break;
+            }
+        }
+        if hit {
+            score += (4 - r.size) * 20;
+            S.beep(120 + r.size * 40, 80);
+            if r.size > 1 {
+                newRocks.push(makeRock(r.x, r.y, r.size - 1));
+                newRocks.push(makeRock(r.x, r.y, r.size - 1));
+            }
+        } else {
+            newRocks.push(r);
+        }
+        if ship != null && invuln <= 0 && !hit && (ship.x - r.x) * (ship.x - r.x) + (ship.y - r.y) * (ship.y - r.y) < (rockR(r) + 8) * (rockR(r) + 8) {
+            lives--;
+            S.beep(80, 300);
+            ship.x = W / 2;
+            ship.y = H / 2;
+            ship.vx = 0;
+            ship.vy = 0;
+            invuln = 2.5;
+            if lives <= 0 { reset(); }
+        }
+    }
+    rocks = newRocks;
+    if rocks.length == 0 { level++; startLevel(); }
+
+    win.clear("black");
+    win.color("white");
+    for let r of rocks {
+        let n = r.shape.length;
+        let pts = [];
+        for let i = 0; i < n; i++ {
+            let a = r.rot + i / n * 2 * PI;
+            pts.push([r.x + Std.Math.cos(a) * rockR(r) * r.shape[i], r.y + Std.Math.sin(a) * rockR(r) * r.shape[i]]);
+        }
+        win.polygon(pts);
+    }
+    if ship != null && (invuln <= 0 || Std.Math.floor(invuln * 10) % 2 == 0) {
+        let c = Std.Math.cos(ship.a);
+        let s = Std.Math.sin(ship.a);
+        win.triangle(ship.x + c * 14, ship.y + s * 14, ship.x - c * 10 - s * 8, ship.y - s * 10 + c * 8, ship.x - c * 10 + s * 8, ship.y - s * 10 - c * 8);
+        if win.keyDown("Up") {
+            win.color("orange");
+            win.line(ship.x - c * 10, ship.y - s * 10, ship.x - c * 22, ship.y - s * 22);
+            win.color("white");
+        }
+    }
+    for let b of bullets { win.fillCircle(b.x, b.y, 2); }
+    win.text(10, 10, "score " + score + "   lives " + lives + "   level " + level);
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 60 });

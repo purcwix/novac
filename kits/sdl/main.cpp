@@ -133,9 +133,37 @@ namespace
         SDL_Renderer *ren = nullptr;
         Col cur;
         bool quit = false;
+        // texture atlas (see atlas()/texQuad()/tile()): the base pixels plus 8 copies blended towards the fog colour
+        int atTile = 16, atPer = 16, atW = 0, atH = 0;
+        std::vector<Uint32> atPx;
+        SDL_Texture *atTex[8] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+        void freeAtlas() { for (auto &t : atTex) { if (t) SDL_DestroyTexture(t); t = nullptr; } }
+        void buildFog(int fr, int fg, int fb)
+        {
+            freeAtlas();
+            if (atPx.empty() || !ren) return;
+            std::vector<Uint32> tmp(atPx.size());
+            for (int f = 0; f < 8; f++)
+            {
+                double k = f / 8.0;
+                for (size_t i = 0; i < atPx.size(); i++)
+                {
+                    Uint32 p = atPx[i];
+                    int a = p >> 24, r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+                    r = (int)(r + (fr - r) * k); g = (int)(g + (fg - g) * k); b = (int)(b + (fb - b) * k);
+                    tmp[i] = ((Uint32)a << 24) | ((Uint32)r << 16) | ((Uint32)g << 8) | (Uint32)b;
+                }
+                SDL_Texture *t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, atW, atH);
+                if (!t) continue;
+                SDL_UpdateTexture(t, nullptr, tmp.data(), atW * 4);
+                SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+                atTex[f] = t;
+            }
+        }
         ~Win() { destroy(); }
         void destroy()
         {
+            freeAtlas();
             if (ren) SDL_DestroyRenderer(ren);
             if (win) SDL_DestroyWindow(win);
             ren = nullptr; win = nullptr;
@@ -571,6 +599,139 @@ namespace
                 }
             }
             return nova_null(); });
+
+        // ── texture atlas: tiles of a texture pack drawn as flat icons or as perspective-subdivided 3D faces ──
+        M("atlas", [w](ValVec a) -> Val // atlas(tileSize, tilesPerRow, pixels, {fog: [r,g,b]}); pixels are 0xAARRGGBB, rows*tilesPerRow*tileSize^2 of them
+          {
+            w->need();
+            int ts = inum(a, 0, 16), per = inum(a, 1, 16);
+            if (ts <= 0 || per <= 0 || a.size() < 3 || !a[2].isArray()) throwNova("atlas(tileSize, tilesPerRow, pixels[, {fog}])");
+            int aw = ts * per;
+            size_t n = a[2]->arr->inner.size();
+            if (n % (size_t)aw != 0) throwNova("atlas: pixel count must be a multiple of tileSize*tilesPerRow");
+            w->atTile = ts; w->atPer = per; w->atW = aw; w->atH = (int)(n / aw);
+            w->atPx = readPixels(a[2], n);
+            for (size_t i = 0; i < n; i++) { Val &q = a[2]->arr->inner[i]; if (q.isNumber() && q.asNumber() == 0) w->atPx[i] = 0; } // a plain 0 means transparent in an atlas
+            Val o = a.size() > 3 ? a[3] : Val(nullptr);
+            int fr = 135, fg = 190, fb = 235;
+            if (o && o.isObject()) { Val f = o->obj->get("fog"); if (f && f.isArray() && f->arr->inner.size() >= 3) { fr = (int)f->arr->inner[0].asNumber(); fg = (int)f->arr->inner[1].asNumber(); fb = (int)f->arr->inner[2].asNumber(); } }
+            w->buildFog(fr, fg, fb);
+            return nova_null(); });
+        M("fog", [w](ValVec a) -> Val // fog(r, g, b): rebuilds the fogged copies of the atlas (call when the sky colour changes)
+          { w->need(); w->buildFog(inum(a, 0), inum(a, 1), inum(a, 2)); return nova_null(); });
+        M("texQuad", [w](ValVec a) -> Val // texQuad(coords12, tile, fog, shade, alpha, focal, cx, cy): quad in camera space (x,y,z for 4 corners: top-left, top-right, bottom-right, bottom-left), perspective-correct, clipped at the near plane
+          {
+            w->need(); w->use();
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+            if (!w->atTex[0] || a.empty() || !a[0].isArray() || a[0]->arr->inner.size() < 12) return nova_null();
+            auto &c = a[0]->arr->inner;
+            double P[4][3];
+            for (int i = 0; i < 4; i++) for (int k = 0; k < 3; k++) P[i][k] = c[i * 3 + k].asNumber();
+            const double NEARZ = 0.12;
+            int tile = inum(a, 1), fog = std::clamp(inum(a, 2), 0, 7);
+            double shade = std::clamp(num(a, 3, 1.0), 0.0, 1.0);
+            int alpha = std::clamp((int)std::lround(num(a, 4, 1.0) * 255), 0, 255);
+            double focal = num(a, 5, 300), cx = num(a, 6, 0), cy = num(a, 7, 0);
+            double minz = std::min(std::min(P[0][2], P[1][2]), std::min(P[2][2], P[3][2]));
+            if (std::max(std::max(P[0][2], P[1][2]), std::max(P[2][2], P[3][2])) < NEARZ) return nova_null();
+            int n;
+            if (minz < NEARZ) n = 8;
+            else
+            {
+                double minx = 1e18, maxx = -1e18, miny = 1e18, maxy = -1e18;
+                for (int i = 0; i < 4; i++)
+                {
+                    double sx = cx + focal * P[i][0] / P[i][2], sy = cy - focal * P[i][1] / P[i][2];
+                    minx = std::min(minx, sx); maxx = std::max(maxx, sx); miny = std::min(miny, sy); maxy = std::max(maxy, sy);
+                }
+                double ext = std::max(maxx - minx, maxy - miny);
+                n = ext > 260 ? 6 : ext > 160 ? 4 : ext > 80 ? 3 : ext > 36 ? 2 : 1;
+            }
+            int col = tile % w->atPer, row = tile / w->atPer;
+            double iw = 1.0 / w->atW, ih = 1.0 / w->atH, e = 0.35;
+            double u0 = (col * w->atTile + e) * iw, u1 = ((col + 1) * w->atTile - e) * iw;
+            double v0 = (row * w->atTile + e) * ih, v1 = ((row + 1) * w->atTile - e) * ih;
+            Uint8 sh = (Uint8)std::lround(shade * 255);
+            struct CV { double x, y, z, s, t; };
+            auto at = [&](double s2, double t2) -> CV
+            {
+                double w0 = (1 - s2) * (1 - t2), w1 = s2 * (1 - t2), w2 = s2 * t2, w3 = (1 - s2) * t2;
+                return {P[0][0] * w0 + P[1][0] * w1 + P[2][0] * w2 + P[3][0] * w3, P[0][1] * w0 + P[1][1] * w1 + P[2][1] * w2 + P[3][1] * w3,
+                        P[0][2] * w0 + P[1][2] * w1 + P[2][2] * w2 + P[3][2] * w3, s2, t2};
+            };
+            std::vector<SDL_Vertex> vs; std::vector<int> idx;
+            auto emit = [&](const CV &q)
+            {
+                SDL_Vertex v;
+                v.position = {(float)(cx + focal * q.x / q.z), (float)(cy - focal * q.y / q.z)};
+                v.color = {sh, sh, sh, (Uint8)alpha};
+                v.tex_coord = {(float)(u0 + (u1 - u0) * q.s), (float)(v0 + (v1 - v0) * q.t)};
+                vs.push_back(v);
+            };
+            for (int j2 = 0; j2 < n; j2++)
+                for (int i2 = 0; i2 < n; i2++)
+                {
+                    CV poly[8], out[8];
+                    poly[0] = at((double)i2 / n, (double)j2 / n); poly[1] = at((double)(i2 + 1) / n, (double)j2 / n);
+                    poly[2] = at((double)(i2 + 1) / n, (double)(j2 + 1) / n); poly[3] = at((double)i2 / n, (double)(j2 + 1) / n);
+                    int cnt = 0;
+                    for (int k = 0; k < 4; k++)
+                    {
+                        const CV &A = poly[k], &B = poly[(k + 1) % 4];
+                        bool ia = A.z >= NEARZ, ib = B.z >= NEARZ;
+                        if (ia) out[cnt++] = A;
+                        if (ia != ib)
+                        {
+                            double t3 = (NEARZ - A.z) / (B.z - A.z);
+                            out[cnt++] = {A.x + (B.x - A.x) * t3, A.y + (B.y - A.y) * t3, NEARZ, A.s + (B.s - A.s) * t3, A.t + (B.t - A.t) * t3};
+                        }
+                    }
+                    if (cnt < 3) continue;
+                    int base = (int)vs.size();
+                    for (int k = 0; k < cnt; k++) emit(out[k]);
+                    for (int k = 1; k + 1 < cnt; k++) { idx.push_back(base); idx.push_back(base + k); idx.push_back(base + k + 1); }
+                }
+            if (!idx.empty()) SDL_RenderGeometry(w->ren, w->atTex[fog], vs.data(), (int)vs.size(), idx.data(), (int)idx.size());
+#endif
+            return nova_null(); });
+        M("tileQuad", [w](ValVec a) -> Val // tileQuad(tile, pts8, shade, alpha): flat screen-space textured quad (for UI cubes); pts = [x0,y0,x1,y1,x2,y2,x3,y3]
+          {
+            w->need(); w->use();
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+            if (!w->atTex[0] || a.size() < 2 || !a[1].isArray() || a[1]->arr->inner.size() < 8) return nova_null();
+            auto &c = a[1]->arr->inner;
+            int tile = inum(a, 0);
+            Uint8 sh = (Uint8)std::lround(std::clamp(num(a, 2, 1.0), 0.0, 1.0) * 255);
+            Uint8 al = (Uint8)std::lround(std::clamp(num(a, 3, 1.0), 0.0, 1.0) * 255);
+            int col = tile % w->atPer, row = tile / w->atPer;
+            double iw = 1.0 / w->atW, ih = 1.0 / w->atH;
+            double u0 = col * w->atTile * iw, u1 = (col + 1) * w->atTile * iw, v0 = row * w->atTile * ih, v1 = (row + 1) * w->atTile * ih;
+            double U[4] = {u0, u1, u1, u0}, V[4] = {v0, v0, v1, v1};
+            SDL_Vertex vs[4];
+            for (int i = 0; i < 4; i++) { vs[i].position = {(float)c[i * 2].asNumber(), (float)c[i * 2 + 1].asNumber()}; vs[i].color = {sh, sh, sh, al}; vs[i].tex_coord = {(float)U[i], (float)V[i]}; }
+            int idx[6] = {0, 1, 2, 0, 2, 3};
+            SDL_RenderGeometry(w->ren, w->atTex[0], vs, 4, idx, 6);
+#endif
+            return nova_null(); });
+        M("tile", [w](ValVec a) -> Val // tile(tile, x, y, size[, {shade, alpha}]): one atlas tile as a flat square
+          {
+            w->need(); w->use();
+            if (!w->atTex[0]) return nova_null();
+            int tile = inum(a, 0), x = inum(a, 1), y = inum(a, 2), sz = inum(a, 3, 16);
+            Val o = a.size() > 4 ? a[4] : Val(nullptr);
+            int sh = std::clamp((int)std::lround(optNum(o, "shade", 1.0) * 255), 0, 255);
+            int al = std::clamp((int)std::lround(optNum(o, "alpha", 1.0) * 255), 0, 255);
+            SDL_Rect src{(tile % w->atPer) * w->atTile, (tile / w->atPer) * w->atTile, w->atTile, w->atTile};
+            SDL_Rect dst{x, y, sz, sz};
+            SDL_SetTextureColorMod(w->atTex[0], (Uint8)sh, (Uint8)sh, (Uint8)sh);
+            SDL_SetTextureAlphaMod(w->atTex[0], (Uint8)al);
+            SDL_RenderCopy(w->ren, w->atTex[0], &src, &dst);
+            SDL_SetTextureColorMod(w->atTex[0], 255, 255, 255);
+            SDL_SetTextureAlphaMod(w->atTex[0], 255);
+            return nova_null(); });
+        M("logicalSize", [w](ValVec a) -> Val // logicalSize(w, h): draw in a fixed coordinate system that scales to the window (fullscreen!)
+          { w->need(); SDL_RenderSetLogicalSize(w->ren, inum(a, 0), inum(a, 1)); return nova_null(); });
+        M("isFullscreen", [w](ValVec) -> Val { w->need(); return nova_bool((SDL_GetWindowFlags(w->win) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0); });
 
         // window properties
         M("size", [w](ValVec) -> Val

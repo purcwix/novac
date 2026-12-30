@@ -1,0 +1,52 @@
+// Digital rain.
+//   novac examples/kits/sdl_matrix.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let W = 800;
+let H = 500;
+let win = S.window("matrix", W, H, { headless: headless });
+let rng = Std.Random.createRng(1999);
+let chars = "01abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ$#%&*+=<>?";
+let CW = 12;
+let LH = 16;
+let cols = Std.Math.floor(W / CW);
+let drops = [];
+for let i = 0; i < cols; i++ { drops.push({ y: rng.float(-40, 0), speed: rng.float(8, 22), len: rng.int(8, 26), t: rng.float(0, 5) }); }
+let grid = [];
+let rows = Std.Math.floor(H / LH);
+for let i = 0; i < cols * rows; i++ { grid.push(rng.int(0, chars.length - 1)); }
+let frame = 0;
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down && e.key == "Escape" { return false; }
+    }
+    win.clear("black");
+    for let c = 0; c < cols; c++ {
+        let d = drops[c];
+        d.y += d.speed * dt;
+        if d.y - d.len > rows { d.y = rng.float(-10, 0); d.speed = rng.float(8, 22); d.len = rng.int(8, 26); }
+        let hd = Std.Math.floor(d.y);
+        for let k = 0; k < d.len; k++ {
+            let r = hd - k;
+            if r < 0 || r >= rows { continue; }
+            let idx = r * cols + c;
+            if rng.float() < 0.02 { grid[idx] = rng.int(0, chars.length - 1); }
+            let ch = chars.substring(grid[idx], grid[idx] + 1);
+            if k == 0 {
+                win.text(c * CW, r * LH, ch, { color: "#d8ffe0" });
+            } else {
+                let g = Std.Math.floor(255 * (1 - k / d.len));
+                win.text(c * CW, r * LH, ch, { color: [0, g, Std.Math.floor(g * 0.3), 255] });
+            }
+        }
+    }
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 30 });

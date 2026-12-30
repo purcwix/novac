@@ -1,0 +1,49 @@
+// Bouncing balls with Std.SDL (native kit).   Install the kit once:  novac init kits sdl
+//   novac examples/kits/sdl_hello.nv                     open a window (close it or press Esc)
+//   novac examples/kits/sdl_hello.nv --headless --frames 120 --shot out.bmp     no window, for CI
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let W = 640;
+let H = 400;
+let win = S.window("novac + SDL", W, H, { headless: headless });
+let rng = Std.Random.createRng(7);
+let balls = [];
+let palette = ["red", "orange", "yellow", "lime", "cyan", "#6688ff", "pink", "white"];
+for let i = 0; i < 14; i++ {
+    balls.push({
+        x: rng.int(40, W - 40), y: rng.int(40, H - 40),
+        vx: rng.int(-220, 220), vy: rng.int(-220, 220),
+        r: rng.int(10, 28), c: palette[i % palette.length],
+    });
+}
+
+let frame = 0;
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down && e.key == "Escape" { return false; }
+    }
+    win.clear("#12141f");
+    for let b of balls {
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        if b.x < b.r { b.x = b.r; b.vx = -b.vx; }
+        if b.x > W - b.r { b.x = W - b.r; b.vx = -b.vx; }
+        if b.y < b.r { b.y = b.r; b.vy = -b.vy; }
+        if b.y > H - b.r { b.y = H - b.r; b.vy = -b.vy; }
+        win.color(b.c);
+        win.fillCircle(b.x, b.y, b.r);
+        win.color("#ffffff40");
+        win.circle(b.x, b.y, b.r);
+    }
+    win.color("white");
+    win.text(10, 10, "balls: " + balls.length + "   frame " + frame + "   (Esc quits)");
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 60 });
+Std.println("done after", frame, "frames");

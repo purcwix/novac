@@ -1,0 +1,97 @@
+// Rotating 3D cube with flat shading (painter's algorithm). Mouse drag spins it, Space toggles wireframe.
+//   novac examples/kits/sdl_cube.nv
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+
+let W = 640;
+let H = 480;
+let win = S.window("cube", W, H, { headless: headless });
+let V = [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
+let F = [[0,1,2,3],[5,4,7,6],[4,0,3,7],[1,5,6,2],[4,5,1,0],[3,2,6,7]];
+let FC = [[255,90,90],[90,255,140],[90,160,255],[255,220,90],[220,110,255],[90,230,230]];
+let ax = 0.5;
+let ay = 0.6;
+let wire = false;
+let dragging = false;
+let lastX = 0;
+let lastY = 0;
+let spinX = 0.25;
+let spinY = 0.8;
+let frame = 0;
+
+function rotate(p) {
+    let cy = Std.Math.cos(ay);
+    let sy = Std.Math.sin(ay);
+    let cx = Std.Math.cos(ax);
+    let sx = Std.Math.sin(ax);
+    let x = p[0] * cy + p[2] * sy;
+    let z = -p[0] * sy + p[2] * cy;
+    let y = p[1] * cx - z * sx;
+    z = p[1] * sx + z * cx;
+    return [x, y, z];
+}
+
+win.run((dt, events) => {
+    for let e of events {
+        if e.type == "key" && e.down {
+            if e.key == "Escape" { return false; }
+            if e.key == "Space" { wire = !wire; }
+        }
+        if e.type == "click" { dragging = e.down; lastX = e.x; lastY = e.y; }
+        if e.type == "mouse" && dragging {
+            spinY = (e.x - lastX) * 0.05 / Std.Math.max(dt, 0.001) * 0.02;
+            spinX = (e.y - lastY) * 0.05 / Std.Math.max(dt, 0.001) * 0.02;
+            ay += (e.x - lastX) * 0.01;
+            ax += (e.y - lastY) * 0.01;
+            lastX = e.x;
+            lastY = e.y;
+        }
+    }
+    if !dragging { ay += spinY * dt; ax += spinX * dt; }
+
+    let pts = [];
+    for let v of V {
+        let p = rotate(v);
+        let k = 420 / (p[2] + 4.5);
+        pts.push([W / 2 + p[0] * k, H / 2 + p[1] * k, p[2]]);
+    }
+    // sort faces by average depth, far first
+    let order = [];
+    for let i = 0; i < 6; i++ {
+        let z = 0;
+        for let vi of F[i] { z += pts[vi][2]; }
+        order.push({ i: i, z: z / 4 });
+    }
+    for let a = 0; a < order.length; a++ {
+        for let b = a + 1; b < order.length; b++ {
+            if order[b].z > order[a].z { let tmp = order[a]; order[a] = order[b]; order[b] = tmp; }
+        }
+    }
+    win.clear("#101018");
+    for let o of order {
+        let f = F[o.i];
+        let poly = [];
+        for let vi of f { poly.push([pts[vi][0], pts[vi][1]]); }
+        // brightness from face normal facing the viewer (approx using average depth)
+        let sh = Std.Math.max(0.35, Std.Math.min(1, 0.55 + (3 - o.z) * 0.15));
+        let c = FC[o.i];
+        if wire {
+            win.color(c[0], c[1], c[2], 255);
+            win.polygon(poly);
+        } else {
+            win.color(Std.Math.floor(c[0] * sh), Std.Math.floor(c[1] * sh), Std.Math.floor(c[2] * sh), 255);
+            win.fillPolygon(poly);
+            win.color("#000000aa");
+            win.polygon(poly);
+        }
+    }
+    win.color("white");
+    win.text(10, 10, "drag to spin, Space: " + (wire ? "solid" : "wireframe"));
+    frame++;
+    if maxFrames > 0 && frame >= maxFrames {
+        if shot != null { win.screenshot(shot); }
+        return false;
+    }
+}, { fps: 60 });
