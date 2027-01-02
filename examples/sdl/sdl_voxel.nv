@@ -24,6 +24,7 @@
 //
 // Testing without a window (flags):  --headless --frames N --shot out.bmp
 //   --survival        with --world: create the world in survival mode
+//   --ffa             with --world: create the world as an FFA arena
 //   --demo            scripted camera that flies forward over fresh terrain (tests chunk streaming)
 //   --world NAME      skip the menu: load the world called NAME, or create it (with --seed N)
 //   --dir PATH        use a different save folder        --save   save when --frames ends       --view N   fixed view radius
@@ -39,6 +40,7 @@ let optWorld = Cli.options["world"];
 let optSeed = Cli.options["seed"];
 let saveAtEnd = Cli.flags["save"] == true;
 let optSurv = Cli.flags["survival"] == true;
+let optFfa = Cli.flags["ffa"] == true;
 let optTime = Cli.options["time"];
 let saveDir = Cli.options["dir"] != null ? Cli.options["dir"] : FS.Join(FS.HomeDir(), ".novac", "novacraft", "worlds");
 
@@ -53,6 +55,57 @@ let BASE = 65536;            // world coordinates start here so they are always 
 let NEAR = 0.12;
 let SKY = [135, 190, 235];
 let quitGame = false;
+
+// ── FFA arena state ─────────────────────────────────────────────────────────────
+let arena = false;           // true while the loaded world is an FFA arena
+let ARENA_Y = 6;             // floor block height (you stand on ARENA_Y + 1)
+let ARENA_R = 12;            // wall radius
+let ARENA_CAP = 9;           // most enemies alive at once
+let wave = 0;
+let ffaQueue = [];           // mob kinds still waiting to spawn this wave
+let ffaBreak = 6;            // seconds until the next wave
+let ffaSpawnT = 0;
+let ffaBest = 0;
+let ffaDead = false;
+let banner = "";
+let bannerT = 0;
+let fightOn = false;         // a fight is running
+let fightCustom = false;     // picked opponents instead of endless waves
+let fightWait = 0;           // pause after a victory before the menu returns
+let fightNote = "";
+let FOES = [1, 6, 9, 7, 4, 8, 10, 11];
+let FOEINFO = ["basic melee", "fast, hits close", "leaps at you", "shoots arrows", "explodes", "armored, knocks back", "orbs, teleports", "boss, calls help"];
+let foeCount = [3, 0, 0, 0, 0, 0, 0, 0];
+let foeLevel = 1;
+let foeWeapon = 1;           // index into WEAPONS
+let foeArmor = 1;
+let WEAPONS = [133, 134, 135, 136, 138];
+// Prism Regent boss fight
+let poisonLeft = 0;          // Blightmoth poison
+let poisonBeat = 0;
+let mothCall = 12;           // seconds until it calls its brood
+let hazards = [];            // boss attacks in the world: {shape, x, z, r, t, delay, dmg, done}
+let chillLeft = 0;           // slowed by frost
+let bossPage = false;        // fight menu is showing the boss list
+let regentOn = false;
+let regStage = 0;            // 1 attacks, 2 finale, 3 shattered (can be hit)
+let regAtk = 0;              // 0 resting, 1 crystal rows, 2 burning floor, 3 mirror beams, 4 freeze
+let regT = 0;
+let regCount = 0;            // attacks survived
+let REG_NEEDED = 12;
+let regBeams = [];           // {x, z, dx, dz, t}
+let regPlats = [];           // temporary platform cells
+let regAxis = 0;
+let regDir = 1;
+let regGap = 0;
+let regShots = 0;
+let regLastX = 0;
+let regLastY = 0;
+let regLastZ = 0;
+let armorTier = 0;           // 0 none, 1 padded, 2 iron, 3 diamond, 4 ember
+let ARMORCUT = [0, 0.2, 0.35, 0.5, 0.65];
+let ARMORNAMES = ["padded armor", "iron armor", "diamond armor", "ember armor"];
+let LEGENDNAMES = ["ember sword", "ember pickaxe", "void blade"];
 
 // ── blocks ─────────────────────────────────────────────────────────────────────────────────
 // ids: 1 grass, 2 dirt, 3 stone, 4 sand, 5 log, 6 leaves, 7 planks, 8 brick, 9 snow, 10 coal ore, 11 cobblestone,
@@ -287,6 +340,17 @@ function genAtlas() {
     maskTile(56, ["........", ".ll.....", "..ll.ll.", "...lll..", "..ll.ll.", ".ll...l.", "........", "........"], { l: [226, 226, 230] });
     maskTile(57, ["b......b", "bb....bb", ".b...bb.", "..bbbb..", "...bb...", "..bb....", ".bb.....", "bb......"], { b: [236, 232, 218] });
     maskTile(58, ["......gg", ".....gg.", "....h...", "...h....", "..h.....", ".fh.....", "ff......", "f......."], { g: [150, 150, 158], h: [124, 88, 48], f: [236, 236, 240] });
+    // bread
+    maskTile(59, ["........", "........", "..llll..", ".lmlmlm.", ".mmmmmm.", ".dddddd.", "........", "........"], { l: [232, 180, 100], m: [196, 134, 62], d: [140, 88, 40] });
+    // armor
+    let ARMORC = [[206, 190, 160], [214, 214, 222], [90, 226, 226], [240, 110, 40]];
+    for let a = 0; a < 4; a++ {
+        maskTile(80 + a, ["mm....mm", "mmm..mmm", "mmmmmmmm", ".mlmmmm.", ".mlmmmm.", ".mmmmmm.", ".dddddd.", "........"], { m: ARMORC[a], l: shadeCol(ARMORC[a], 1.25), d: shadeCol(ARMORC[a], 0.65) });
+    }
+    // legendary tools
+    maskTile(84, TOOLMASK.sword, { m: [244, 110, 30], l: [255, 220, 90], h: [90, 40, 30] });
+    maskTile(85, TOOLMASK.pick, { m: [244, 110, 30], h: [90, 40, 30] });
+    maskTile(86, TOOLMASK.sword, { m: [120, 60, 200], l: [230, 170, 255], h: [40, 20, 60] });
     for let m = 0; m < 4; m++ {
         let cols = { m: MATC[m], h: HANDLE, l: shadeCol(MATC[m], 1.3) };
         maskTile(64 + m, TOOLMASK.pick, cols);
@@ -296,6 +360,8 @@ function genAtlas() {
     }
 }
 function itemTile(id) {
+    if id >= 140 && id < 144 { return 80 + (id - 140); }
+    if id >= 136 && id < 139 { return 84 + (id - 136); }
     if id >= 120 && id < 136 { return 64 + (id - 120); }
     if id >= 100 && id < 112 { return 48 + (id - 100); }
     return BT[id][1];
@@ -425,11 +491,56 @@ function sampleLat(L, x, z) {
     return a + (b - a) * fx2 + (c - a) * fz2 + (a - b - c + d) * fx2 * fz2;
 }
 
+// the FFA arena: a ringed stone floor inside a crenellated wall, lit pillars, surrounded by water
+function arenaColumn(x, z) {
+    let dx = x - (BASE + 8);
+    let dz = z - (BASE + 8);
+    let ax = Std.Math.abs(dx);
+    let az = Std.Math.abs(dz);
+    let d = Std.Math.sqrt(dx * dx + dz * dz);
+    let ix = x % WCOL;
+    let iz = z % WCOL;
+    let inside = d < ARENA_R + 1.5;
+    let tp = inside ? ARENA_Y : 3;
+    let top = tp;
+    let floor = (ax + az) % 2 == 0 ? 3 : 11;
+    if dx == 0 || dz == 0 { floor = 7; }
+    if d >= 7 && d < 8 { floor = 8; }
+    if d >= 10.5 && d < 11.5 { floor = 9; }
+    if d < 3.2 { floor = 9; }
+    if d < 2 { floor = 15; }
+    let wall = inside && d >= ARENA_R;
+    let cardinal = (ax == ARENA_R && az == 0) || (az == ARENA_R && ax == 0);
+    let diagonal = ax == 9 && az == 9;
+    let cover = ax == 6 && az == 6;
+    if wall { top = ARENA_Y + 3 + ((ax + az) % 2 == 0 ? 1 : 0); }
+    if cardinal || diagonal { top = ARENA_Y + 6; }
+    if cover { top = ARENA_Y + 2; }
+    let bi = ix * A + iz;
+    for let y = 0; y < HH; y++ {
+        let t = 0;
+        if y <= tp {
+            t = inside ? 3 : 4;
+            if y == tp && inside { t = floor; }
+        } else if !inside && y <= SEA { t = 12; }
+        else if y <= top {
+            t = y >= ARENA_Y + 3 ? 8 : 11;
+            if y == top && cardinal { t = 16; }
+            if y == top && (diagonal || cover) { t = 15; }
+        }
+        blocks[bi] = t;
+        bi += WCOL;
+    }
+    ground[ix * WCOL + iz] = tp;
+    topH[ix * WCOL + iz] = !inside ? SEA : top;
+}
+
 function genColumn(cx, cz, c, L1, L2, L3) {
     let lx = Std.Math.floor(c / 16);
     let lz = c % 16;
     let x = cx * CS + lx;
     let z = cz * CS + lz;
+    if arena { arenaColumn(x, z); return null; }
     let n = sampleLat(L1, x, z) * 0.62 + sampleLat(L2, x, z) * 0.38;
     n = (n - 0.5) * 1.7 + 0.5;
     if n < 0 { n = 0; }
@@ -462,6 +573,7 @@ function genColumn(cx, cz, c, L1, L2, L3) {
 function finishGen(slot) {
     let cx = chCX[slot];
     let cz = chCZ[slot];
+    if arena { chState[slot] = 2; return null; }
     // trees (kept 3 blocks away from chunk borders, so a tree never crosses into another chunk)
     for let k = 0; k < 3; k++ {
         if hash3(cx * 7 + k, cz * 13 + k * 5, seed + 777) > 0.5 { continue; }
@@ -746,6 +858,7 @@ function movePlayer(dt, wx, wz, up) {
     if !playerChunkReady() { return null; }   // the ground under you is still being generated: hold still
     let inW = blockAt(Std.Math.floor(fx), Std.Math.floor(fy + 0.6), Std.Math.floor(fz)) == 12;
     let speed = fly ? 9.5 : (inW ? 2.6 : (sprint ? 6.4 : 4.4));
+    if chillLeft > 0 { speed *= 0.55; }
     let mx = wx * speed * dt;
     let mz = wz * speed * dt;
     if !hits(fx + mx, fy, fz) { fx += mx; }
@@ -1027,13 +1140,13 @@ let regenT = 0;
 let eyeW = false;
 function survivalTick(dt) {
     eyeW = blockAt(Std.Math.floor(fx), Std.Math.floor(fy + EYE), Std.Math.floor(fz)) == 12;
-    if gameMode != "survival" { air = 10; return null; }
+    if gameMode == "creative" { air = 10; return null; }
     if eyeW {
         air -= dt * 0.8;
         if air <= 0 { air = 0; drownT -= dt; if drownT <= 0 { drownT = 1; hurtCool = 0; damagePlayer(1); } }
     } else { air += dt * 4; if air > 10 { air = 10; } drownT = 1; }
     regenT += dt;
-    if regenT >= 6 && hp < 10 { hp++; regenT = 0; }
+    if regenT >= 6 && hp < 10 { hp = Std.Math.min(10, hp + 1); regenT = 0; }
     if regenT > 6 { regenT = 6; }
 }
 
@@ -1041,15 +1154,18 @@ function survivalTick(dt) {
 let ITEMNAMES = ["stick", "coal", "iron ingot", "gold ingot", "diamond", "raw meat", "cooked meat", "feather", "string", "bone", "arrow", "bread"];
 let TOOLNAMES = ["pickaxe", "axe", "shovel", "sword"];
 let MATNAMES = ["wooden", "stone", "iron", "diamond"];
-let TOOLDUR = [60, 132, 250, 800];
-let SPEEDT = [2, 4, 6, 8];
+let TOOLDUR = [60, 132, 250, 800, 1500, 2500];
+let SPEEDT = [2, 4, 6, 8, 11, 13];
 let CREATIVE = [];
-function isTool(id) { return id >= 120 && id < 136; }
-function toolType(id) { return Std.Math.floor((id - 120) / 4); }   // 0 pickaxe, 1 axe, 2 shovel, 3 sword
-function toolTier(id) { return (id - 120) % 4 + 1; }
-function maxStack(id) { return isTool(id) ? 1 : 64; }
+function isTool(id) { return id >= 120 && id < 139; }
+function isArmor(id) { return id >= 140 && id < 144; }
+function toolType(id) { if id >= 136 { return id == 137 ? 0 : 3; } return Std.Math.floor((id - 120) / 4); }   // 0 pickaxe, 1 axe, 2 shovel, 3 sword
+function toolTier(id) { if id >= 136 { return id == 138 ? 6 : 5; } return (id - 120) % 4 + 1; }
+function maxStack(id) { return isTool(id) || isArmor(id) ? 1 : 64; }
 function itemName(id) {
     if id < 100 { return BNAMES[id]; }
+    if isArmor(id) { return ARMORNAMES[id - 140]; }
+    if id >= 136 && id < 139 { return LEGENDNAMES[id - 136]; }
     if isTool(id) { let q = id - 120; return MATNAMES[q % 4] + " " + TOOLNAMES[Std.Math.floor(q / 4)]; }
     return ITEMNAMES[id - 100];
 }
@@ -1058,8 +1174,9 @@ function foodVal(id) { if id == 105 { return 2; } if id == 106 { return 5; } if 
 function smeltOut(id) { if id == 14 { return 102; } if id == 15 { return 103; } if id == 105 { return 106; } if id == 11 { return 3; } if id == 5 { return 101; } return 0; }
 function fuelTime(id) { if id == 101 { return 80; } if id == 5 || id == 7 || id == 17 || id == 19 { return 15; } if id == 100 { return 5; } return 0; }
 for let b = 1; b < 21; b++ { if b != 12 { CREATIVE.push(b); } }
-for let b = 100; b <= 110; b++ { CREATIVE.push(b); }
-for let b = 120; b < 136; b++ { CREATIVE.push(b); }
+for let b = 100; b <= 111; b++ { CREATIVE.push(b); }
+for let b = 120; b < 139; b++ { CREATIVE.push(b); }
+for let b = 140; b < 144; b++ { CREATIVE.push(b); }
 
 let slots = Std.Array.fill(36, null);   // 0..8 hotbar, 9..35 main inventory
 let sel = 0;
@@ -1088,6 +1205,7 @@ function addItem(id, n, d) {
 }
 function useDurability(amount) {
     let st = slots[sel];
+    if gameMode == "ffa" { return null; }
     if st != null && isTool(st.id) {
         st.d -= amount;
         if st.d <= 0 { slots[sel] = null; toast("Your " + itemName(st.id) + " broke"); }
@@ -1100,7 +1218,7 @@ function consumeHeld() {
     if st.n <= 0 { slots[sel] = null; }
 }
 function eatHeld() {
-    if gameMode != "survival" { return null; }
+    if gameMode == "creative" { return null; }
     let st = slots[sel];
     if st == null || foodVal(st.id) <= 0 { return null; }
     if hp >= 10 { toast("not hungry"); return null; }
@@ -1304,6 +1422,7 @@ function attackDamage() {
     return 1 + t;
 }
 function mobLoot(m) {
+    if arena || m.kind >= MOBLOOT.length { return null; }
     let loot = MOBLOOT[m.kind];
     for let q of loot {
         let n = q[1] + Std.Math.floor(rnd() * (q[2] - q[1] + 1));
@@ -1315,22 +1434,31 @@ let MOBLOOT = [[[105, 1, 2]], [[109, 0, 1]], [[105, 1, 3]], [[105, 1, 2]], [[101
 // ── arrows shot by archers ─────────────────────────────────────────────────────────────
 let arrows = [];
 function shootArrow(m) {
+    let orb = m.kind == 10;   // warlocks throw straight, glowing orbs
     let x = m.x; let y = m.y + 1.4; let z = m.z;
     let dx = fx - x; let dy = fy + 1.1 - y; let dz = fz - z;
     let d = Std.Math.sqrt(dx * dx + dy * dy + dz * dz) + 0.001;
-    arrows.push({ x: x, y: y, z: z, vx: dx / d * 15, vy: dy / d * 15 + d * 0.25, vz: dz / d * 15, life: 0 });
+    let v = orb ? 9 : 15;
+    arrows.push({ x: x, y: y, z: z, vx: dx / d * v, vy: dy / d * v + (orb ? 0 : d * 0.25), vz: dz / d * v, life: 0, orb: orb, dmg: m.atk });
     sfx("hit");
 }
 function updateArrows(dt) {
     let keep = [];
     for let a of arrows {
         a.life += dt;
-        a.vy -= 9 * dt;
+        if !a.orb { a.vy -= 9 * dt; }
+        if a.spore {
+            let hx3 = a.x + a.vx * dt; let hy3 = a.y + a.vy * dt; let hz3 = a.z + a.vz * dt;
+            let gx = hx3 - fx; let gy = hy3 - (fy + 0.9); let gz = hz3 - fz;
+            if solid(Std.Math.floor(hx3), Std.Math.floor(hy3), Std.Math.floor(hz3)) || gx * gx + gy * gy + gz * gz < 0.8 || a.life > 4 { burstSpore(a); }
+            else { a.x = hx3; a.y = hy3; a.z = hz3; keep.push(a); }
+            continue;
+        }
         let nx = a.x + a.vx * dt; let ny = a.y + a.vy * dt; let nz = a.z + a.vz * dt;
         if solid(Std.Math.floor(nx), Std.Math.floor(ny), Std.Math.floor(nz)) { continue; }
         a.x = nx; a.y = ny; a.z = nz;
         let dxp = a.x - fx; let dzp = a.z - fz; let dyp = a.y - (fy + 0.9);
-        if dxp * dxp + dzp * dzp < 0.3 && dyp > -1 && dyp < 1 { damagePlayer(1); continue; }
+        if dxp * dxp + dzp * dzp < 0.3 && dyp > -1 && dyp < 1 { damagePlayer(a.dmg); continue; }
         if a.life < 6 { keep.push(a); }
     }
     arrows = keep;
@@ -1342,6 +1470,18 @@ function drawArrows() {
         let xa = ax1 * cosY - az1 * sinY; let zfa = ax1 * sinY + az1 * cosY; let ya = ay1 * cosP - zfa * sinP; let za = zfa * cosP + ay1 * sinP;
         let xb = bx1 * cosY - bz1 * sinY; let zfb = bx1 * sinY + bz1 * cosY; let yb = by1 * cosP - zfb * sinP; let zb = zfb * cosP + by1 * sinP;
         if za <= NEAR || zb <= NEAR { continue; }
+        if a.spore {
+            let sz = FOCAL * 0.3 / za;
+            win.color("#5a7a20"); win.fillRect(SW / 2 + FOCAL * xa / za - sz / 2, SH / 2 - FOCAL * ya / za - sz / 2, sz, sz);
+            win.color("#c8f050"); win.fillRect(SW / 2 + FOCAL * xa / za - sz / 4, SH / 2 - FOCAL * ya / za - sz / 4, sz / 2, sz / 2);
+            continue;
+        }
+        if a.orb {
+            let sz = FOCAL * 0.22 / za;
+            win.color("#a040ff"); win.fillRect(SW / 2 + FOCAL * xa / za - sz / 2, SH / 2 - FOCAL * ya / za - sz / 2, sz, sz);
+            win.color("#f0d0ff"); win.fillRect(SW / 2 + FOCAL * xa / za - sz / 4, SH / 2 - FOCAL * ya / za - sz / 4, sz / 2, sz / 2);
+            continue;
+        }
         win.color("#e8dcb8");
         win.line(SW / 2 + FOCAL * xa / za, SH / 2 - FOCAL * ya / za, SW / 2 + FOCAL * xb / zb, SH / 2 - FOCAL * yb / zb, 2);
     }
@@ -1367,6 +1507,12 @@ function initRecipes() {
         addRecipe(["x", "s", "s"], { x: mats[m], s: 100 }, 128 + m, 1);
         addRecipe(["x", "x", "s"], { x: mats[m], s: 100 }, 132 + m, 1);
     }
+    let amats = [108, 102, 104];   // string, iron, diamond
+    for let a = 0; a < 3; a++ { addRecipe(["x.x", "xxx", "xxx"], { x: amats[a] }, 140 + a, 1); }
+    addRecipe(["g", "a", "g"], { g: 103, a: 142 }, 143, 1);   // ember armor
+    addRecipe(["g", "t", "g"], { g: 103, t: 135 }, 136, 1);   // ember sword
+    addRecipe(["g", "t", "g"], { g: 103, t: 123 }, 137, 1);   // ember pickaxe
+    addRecipe(["d", "t", "d"], { d: 104, t: 136 }, 138, 1);   // void blade
 }
 function matchRecipe(grid, w) {
     let minr = 99; let maxr = -1; let minc = 99; let maxc = -1;
@@ -1402,14 +1548,25 @@ function matchRecipe(grid, w) {
 
 // ── mobs ───────────────────────────────────────────────────────────────────────────────────
 let MOBDEF = [
-    { name: "pig", hp: 6, speed: 1.4, w: 0.38, h: 0.85, hos: false, range: 0, meat: 2 },
-    { name: "zombie", hp: 10, speed: 2.4, w: 0.28, h: 1.8, hos: true, range: 12, meat: 0 },
-    { name: "cow", hp: 8, speed: 1.1, w: 0.45, h: 1.3, hos: false, range: 0, meat: 3 },
-    { name: "sheep", hp: 6, speed: 1.2, w: 0.4, h: 1.0, hos: false, range: 0, meat: 2 },
-    { name: "fizzler", hp: 8, speed: 2.2, w: 0.3, h: 1.6, hos: true, range: 14, meat: 0 },
-    { name: "chicken", hp: 3, speed: 1.3, w: 0.22, h: 0.6, hos: false, range: 0, meat: 1 },
-    { name: "spider", hp: 8, speed: 3.2, w: 0.5, h: 0.7, hos: true, range: 14, meat: 0 },
-    { name: "archer", hp: 10, speed: 1.7, w: 0.28, h: 1.8, hos: true, range: 16, meat: 0, ranged: true }
+    { name: "pig", hp: 6, speed: 1.4, w: 0.38, h: 0.85, hos: false, range: 0, meat: 2, atk: 0, df: 0, melee: false, reach: 0 },
+    { name: "zombie", hp: 10, speed: 2.4, w: 0.28, h: 1.8, hos: true, range: 12, meat: 0, atk: 1, df: 3, melee: true, reach: 1.1 },
+    { name: "cow", hp: 8, speed: 1.1, w: 0.45, h: 1.3, hos: false, range: 0, meat: 3, atk: 0, df: 0, melee: false, reach: 0 },
+    { name: "sheep", hp: 6, speed: 1.2, w: 0.4, h: 1.0, hos: false, range: 0, meat: 2, atk: 0, df: 0, melee: false, reach: 0 },
+    { name: "fizzler", hp: 8, speed: 2.2, w: 0.3, h: 1.6, hos: true, range: 14, meat: 0, atk: 0, df: 2, melee: false, reach: 0 },
+    { name: "chicken", hp: 3, speed: 1.3, w: 0.22, h: 0.6, hos: false, range: 0, meat: 1, atk: 0, df: 0, melee: false, reach: 0 },
+    { name: "spider", hp: 8, speed: 3.2, w: 0.5, h: 0.7, hos: true, range: 14, meat: 0, atk: 1, df: 2, melee: true, reach: 1.7 },
+    { name: "archer", hp: 10, speed: 1.7, w: 0.28, h: 1.8, hos: true, range: 16, meat: 0, atk: 1, df: 2, melee: false, reach: 0, ranged: true },
+    { name: "brute", hp: 24, speed: 1.5, w: 0.42, h: 2.1, hos: true, range: 30, meat: 0, atk: 3, df: 7, melee: true, reach: 2.2 },
+    { name: "stalker", hp: 7, speed: 3.8, w: 0.25, h: 1.5, hos: true, range: 30, meat: 0, atk: 1, df: 2, melee: true, reach: 1.2 },
+    { name: "warlock", hp: 12, speed: 1.9, w: 0.3, h: 1.9, hos: true, range: 30, meat: 0, atk: 2, df: 3, melee: false, reach: 0, ranged: true },
+    { name: "warlord", hp: 160, speed: 3.2, w: 0.55, h: 2.7, hos: true, range: 30, meat: 0, atk: 3, df: 8, melee: true, reach: 3.0 },
+    { name: "regent", hp: 30, speed: 0, w: 0.5, h: 2.6, hos: true, range: 30, meat: 0, atk: 1, df: 4, melee: false, reach: 0 },
+    { name: "blightmoth", hp: 180, speed: 0, w: 0.7, h: 1.6, hos: true, range: 30, meat: 0, atk: 2, df: 6, melee: false, reach: 0 },
+    { name: "cinder tortoise", hp: 240, speed: 2.8, w: 1.0, h: 1.9, hos: true, range: 30, meat: 0, atk: 3, df: 8, melee: false, reach: 0 },
+    { name: "rime stag", hp: 190, speed: 4.2, w: 0.7, h: 2.4, hos: true, range: 30, meat: 0, atk: 3, df: 6, melee: false, reach: 0 },
+    { name: "tempest bell", hp: 170, speed: 3.6, w: 0.8, h: 2.2, hos: true, range: 30, meat: 0, atk: 3, df: 6, melee: false, reach: 0 },
+    { name: "abyss angler", hp: 220, speed: 2.4, w: 0.9, h: 2.0, hos: true, range: 30, meat: 0, atk: 3, df: 7, melee: false, reach: 0 },
+    { name: "dune burrower", hp: 230, speed: 3.0, w: 0.8, h: 2.8, hos: true, range: 30, meat: 0, atk: 3, df: 7, melee: false, reach: 0 }
 ];
 let mobs = [];
 let mobFlag = Std.Array.fill(WCOL * WCOL, 0);
@@ -1430,7 +1587,10 @@ function chunkReadyAt(x, z) {
 }
 function newMob(kind, x, y, z) {
     let a = rnd() * 6.283;
-    return { kind: kind, x: x, y: y + 0.02, z: z, vy: 0, hp: MOBDEF[kind].hp, timer: 0, dx: 0, dz: 0, ax: Std.Math.sin(a), az: Std.Math.cos(a), hurt: 0, cool: 0, kx: 0, kz: 0, fuse: 0, cool2: 1.5 };
+    let def = MOBDEF[kind];
+    let lvl = arena && wave > 1 ? wave - 1 : 0;   // arena enemies grow stronger every wave
+    let life = Std.Math.floor(def.hp * (1 + 0.12 * lvl) + 0.5);
+    return { kind: kind, x: x, y: y + 0.02, z: z, vy: 0, hp: life, mhp: life, atk: def.atk + Std.Math.floor(lvl / 6), df: arena ? def.df + Std.Math.floor(lvl / 4) : 0, spm: 1 + Std.Math.min(0.35, 0.02 * lvl), cool3: 3, timer: 0, dx: 0, dz: 0, ax: Std.Math.sin(a), az: Std.Math.cos(a), hurt: 0, cool: 0, kx: 0, kz: 0, fuse: 0, cool2: 1.5 };
 }
 function trySpawn() {
     if mobs.length >= 10 || !playerChunkReady() { return null; }
@@ -1461,14 +1621,15 @@ function mobHits(x, y, z, w, h) {
     return false;
 }
 function damagePlayer(n) {
-    if gameMode != "survival" || n <= 0 { return null; }
+    if gameMode == "creative" || n <= 0 { return null; }
     if hurtCool > 0 { return null; }
     regenT = -4;
-    hp -= n;
+    hp -= n * (1 - ARMORCUT[armorTier]);
     sfx("hurt");
     hurtCool = 0.8;
     hurtFlash = 0.35;
     if hp <= 0 {
+        if gameMode == "ffa" { hp = 0; ffaDead = true; return null; }   // the run is reset by ffaTick
         hp = 10;
         air = 10;
         mobs = [];
@@ -1487,7 +1648,7 @@ function explode(x, y, z) {
                 let Y = by + dy;
                 if Y < 1 || Y >= HH { continue; }
                 let b = blockAt(bx + dx, Y, bz + dz);
-                if b != 0 && b != 12 { setBlock(bx + dx, Y, bz + dz, 0); }
+                if b != 0 && b != 12 && !arena { setBlock(bx + dx, Y, bz + dz, 0); }
             }
         }
     }
@@ -1499,7 +1660,7 @@ function explode(x, y, z) {
 }
 function updateMobs(dt) {
     spawnT -= dt;
-    if spawnT <= 0 { spawnT = 1.5; trySpawn(); }
+    if spawnT <= 0 { spawnT = 1.5; if !arena { trySpawn(); } }
     let keep = [];
     for let m of mobs {
         let def = MOBDEF[m.kind];
@@ -1507,9 +1668,12 @@ function updateMobs(dt) {
         let dzp = m.z - fz;
         let d2 = dxp * dxp + dzp * dzp;
         if d2 > 2025 || m.hp <= 0 || m.y < -5 || (def.hos && !hostile) { continue; }
-        if def.hos && lightLv >= 5 && d2 > 256 && rnd() < dt * 0.3 { continue; }
+        if !arena && def.hos && lightLv >= 5 && d2 > 256 && rnd() < dt * 0.3 { continue; }
         keep.push(m);
         if !chunkReadyAt(m.x, m.z) { continue; }
+        if m.kind == 12 { m.hurt -= dt; continue; }
+        if m.kind == 13 { mothTick(m, dt); continue; }
+        if m.kind >= 14 { bossTick(m, dt); continue; }
         m.timer -= dt; m.hurt -= dt; m.cool -= dt;
         let wx = 0; let wz = 0; let sp = 0;
         if def.hos && d2 < def.range * def.range {
@@ -1531,8 +1695,8 @@ function updateMobs(dt) {
         }
         if m.kind == 4 && m.fuse > 0.3 { wx = 0; wz = 0; sp = 0; }
         if wx != 0 || wz != 0 { m.ax = wx; m.az = wz; }
-        let mx = (wx * sp + m.kx) * dt;
-        let mz = (wz * sp + m.kz) * dt;
+        let mx = (wx * sp * m.spm + m.kx) * dt;
+        let mz = (wz * sp * m.spm + m.kz) * dt;
         let damp = 6 * dt > 1 ? 1 : 6 * dt;
         m.kx -= m.kx * damp; m.kz -= m.kz * damp;
         let blocked = false;
@@ -1551,13 +1715,46 @@ function updateMobs(dt) {
             if d2 < 6.25 { m.fuse += dt; } else if m.fuse > 0 { m.fuse -= dt * 0.5; }
             if m.fuse >= 1.5 { explode(m.x, m.y + 0.8, m.z); m.hp = 0; }
         }
-        if (m.kind == 1 || m.kind == 6) && d2 < (m.kind == 6 ? 1.7 : 1.1) && Std.Math.abs(m.y - fy) < 1.5 && m.cool <= 0 && hurtCool <= 0 {
-            m.cool = 1;
-            damagePlayer(1);
+        if m.kind >= 8 { mobAbility(m, dt, d2, grounded); }
+        if def.melee && d2 < def.reach && Std.Math.abs(m.y - fy) < 1.5 && m.cool <= 0 && hurtCool <= 0 {
+            m.cool = m.kind == 8 ? 1.6 : (m.kind == 11 ? 0.9 : 1);
+            damagePlayer(m.atk);
+            if m.kind == 8 || m.kind == 11 { launchPlayer(m); }
         }
     }
     mobs = keep;
 }
+// heavy hitters throw you back and up
+function launchPlayer(m) {
+    let dx = fx - m.x; let dz = fz - m.z;
+    let d = Std.Math.sqrt(dx * dx + dz * dz) + 0.001;
+    if !hits(fx + dx / d * 0.8, fy, fz + dz / d * 0.8) { fx += dx / d * 0.8; fz += dz / d * 0.8; }
+    vy = 7;
+    onGround = false;
+}
+// special powers of the arena enemies (kinds 8 and up)
+function mobAbility(m, dt, d2, grounded) {
+    m.cool3 -= dt;
+    let dx = fx - m.x; let dz = fz - m.z;
+    let d = Std.Math.sqrt(d2) + 0.001;
+    if m.kind == 9 && grounded && d2 > 6 && d2 < 49 && m.cool3 <= 0 {          // stalker: leaps at you
+        m.cool3 = 2.5; m.vy = 6; m.kx = dx / d * 12; m.kz = dz / d * 12;
+    } else if m.kind == 10 && d2 < 20 && m.cool3 <= 0 {                          // warlock: blinks away
+        m.cool3 = 4;
+        let a = rnd() * 6.283;
+        m.x = BASE + 8.5 + Std.Math.sin(a) * 10.4;
+        m.z = BASE + 8.5 + Std.Math.cos(a) * 10.4;
+        m.y = ARENA_Y + 1.02;
+        sfx("place");
+    } else if m.kind == 11 {                                                     // warlord: calls help, enrages
+        if m.cool3 <= 0 {
+            m.cool3 = 6;
+            if arena && ffaQueue.length < 6 { ffaQueue.push(1); ffaQueue.push(9); say("The Warlord calls for help!"); }
+        }
+        if m.hp < m.mhp / 2 && m.spm < 1.5 { m.spm = 1.6; say("The Warlord is enraged!"); }
+    }
+}
+
 // distance along the view ray to the mob's box, or -1
 function rayMob(m) {
     let def = MOBDEF[m.kind];
@@ -1594,15 +1791,34 @@ function hitMob() {
         let bx = target.x + 0.5 - ex; let by = target.y + 0.5 - ey; let bz = target.z + 0.5 - ez;
         if Std.Math.sqrt(bx * bx + by * by + bz * bz) - 0.6 < bt { return false; }
     }
-    best.hp -= attackDamage();
+    if arena && ffaBreak > 0 && best.kind >= 13 { toast("Wait for the fight to start"); return true; }
+    if (best.kind == 11 || best.kind >= 13) && best.hurt > 0 { return true; }   // brief guard after each hit
+    if best.kind == 12 && regStage < 3 {
+        regentBlink(best);
+        toast("It slips away!");
+        return true;
+    }
+    // each point of defense blocks 8% of a hit, up to 65%
+    best.hp -= attackDamage() * (1 - Std.Math.min(0.65, best.df * 0.08));
+    let held = slots[sel];
+    if held != null && held.id == 138 && hp < 10 { hp = Std.Math.min(10, hp + 0.5); }   // void blade drains life
     best.hurt = 0.3;
     let hs = slots[sel];
     if hs != null && isTool(hs.id) && gameMode != "creative" { useDurability(toolType(hs.id) == 3 ? 1 : 2); }
     sfx("hit");
     let dx = best.x - fx; let dz = best.z - fz;
     let d = Std.Math.sqrt(dx * dx + dz * dz) + 0.001;
-    best.kx = dx / d * 7; best.kz = dz / d * 7;
-    best.vy = 4.5;
+    if best.kind == 12 {
+        if best.hp <= 0 { kills++; toast("The Prism Regent breaks apart"); }
+        return true;
+    }
+    if best.kind >= 13 {
+        if best.hp <= 0 { kills++; toast("The " + MOBDEF[best.kind].name + " falls"); }
+        return true;
+    }
+    let push = best.kind == 11 ? 2 : (best.kind == 8 ? 3 : 7);
+    best.kx = dx / d * push; best.kz = dz / d * push;
+    best.vy = best.kind == 11 || best.kind == 8 ? 2 : 4.5;
     if best.hp <= 0 {
         kills++;
         mobLoot(best);
@@ -1713,6 +1929,78 @@ function drawMob(m, fog) {
         let loz = (z < ez2 ? z : ez2) - 0.07; let hiz = (z < ez2 ? ez2 : z) + 0.07;
         parts.push([lox, y + 1.05, loz, hix, y + 1.2, hiz, bd, bd]);
         parts.push([ex2 - 0.04, y + 0.75, ez2 - 0.04, ex2 + 0.04, y + 1.5, ez2 + 0.04, [124, 88, 48], [124, 88, 48]]);
+    } else if m.kind == 8 || m.kind == 11 {
+        let boss = m.kind == 11;
+        let k = boss ? 1.3 : 1;
+        let body = f ? [255, 90, 90] : (boss ? [60, 30, 40] : [120, 112, 104]);
+        let plate = f ? [230, 70, 70] : (boss ? [170, 40, 40] : [84, 80, 78]);
+        let eye = boss ? [255, 200, 40] : [255, 120, 40];
+        parts.push([x - 0.3 * k, y, z - 0.3 * k, x + 0.3 * k, y + 0.7 * k, z + 0.3 * k, plate, plate]);
+        parts.push([x - 0.45 * k, y + 0.7 * k, z - 0.45 * k, x + 0.45 * k, y + 1.55 * k, z + 0.45 * k, body, body]);
+        parts.push([x - 0.25 * k, y + 1.55 * k, z - 0.25 * k, x + 0.25 * k, y + 2.05 * k, z + 0.25 * k, plate, plate]);
+        let hx2 = x + ax * 0.3 * k; let hz2 = z + az * 0.3 * k;
+        parts.push([hx2 - 0.09, y + 1.75 * k, hz2 - 0.09, hx2 + 0.09, y + 1.88 * k, hz2 + 0.09, eye, eye]);
+        if boss {
+            let gold = [250, 208, 60];
+            parts.push([x - az * 0.35 - 0.08, y + 2.6, z + ax * 0.35 - 0.08, x - az * 0.35 + 0.08, y + 3.0, z + ax * 0.35 + 0.08, gold, gold]);
+            parts.push([x + az * 0.35 - 0.08, y + 2.6, z - ax * 0.35 - 0.08, x + az * 0.35 + 0.08, y + 3.0, z - ax * 0.35 + 0.08, gold, gold]);
+        }
+    } else if m.kind == 9 {
+        let dk = f ? [255, 90, 90] : [40, 44, 64];
+        let md = f ? [235, 70, 70] : [62, 70, 100];
+        parts.push([x - 0.16, y, z - 0.16, x + 0.16, y + 0.6, z + 0.16, dk, dk]);
+        parts.push([x - 0.22, y + 0.6, z - 0.22, x + 0.22, y + 1.15, z + 0.22, md, md]);
+        parts.push([x - 0.18, y + 1.15, z - 0.18, x + 0.18, y + 1.5, z + 0.18, dk, dk]);
+        let hx2 = x + ax * 0.22; let hz2 = z + az * 0.22;
+        parts.push([hx2 - 0.07, y + 1.28, hz2 - 0.07, hx2 + 0.07, y + 1.38, hz2 + 0.07, [90, 240, 255], [90, 240, 255]]);
+    } else if m.kind == 10 {
+        let robe = f ? [255, 90, 90] : [92, 40, 140];
+        let trim = f ? [235, 70, 70] : [150, 80, 210];
+        let skin = f ? [255, 130, 130] : [190, 200, 180];
+        parts.push([x - 0.3, y, z - 0.3, x + 0.3, y + 0.8, z + 0.3, robe, robe]);
+        parts.push([x - 0.24, y + 0.8, z - 0.24, x + 0.24, y + 1.3, z + 0.24, trim, trim]);
+        parts.push([x - 0.18, y + 1.3, z - 0.18, x + 0.18, y + 1.65, z + 0.18, skin, skin]);
+        parts.push([x - 0.24, y + 1.65, z - 0.24, x + 0.24, y + 1.9, z + 0.24, robe, robe]);
+    } else if m.kind == 12 {
+        let worn = regStage == 3;
+        let glass = f ? [255, 90, 90] : (worn ? [140, 136, 156] : [170, 110, 255]);
+        let core = worn ? [110, 100, 120] : [255, 240, 170];
+        let gold = [250, 208, 60];
+        let up = worn ? 0.1 : 0.5 + Std.Math.sin(totalTime * 2) * 0.15;
+        parts.push([x - 0.12, y + up, z - 0.12, x + 0.12, y + up + 0.5, z + 0.12, glass, glass]);
+        parts.push([x - 0.35, y + up + 0.5, z - 0.35, x + 0.35, y + up + 1.3, z + 0.35, glass, glass]);
+        parts.push([x - 0.14, y + up + 1.45, z - 0.14, x + 0.14, y + up + 1.75, z + 0.14, core, core]);
+        parts.push([x - 0.24, y + up + 1.85, z - 0.24, x + 0.24, y + up + 1.97, z + 0.24, gold, gold]);
+        for let i = 0; i < 4; i++ {
+            let a = totalTime * (worn ? 0 : 1.5) + i * 1.5708;
+            let mx = x + Std.Math.sin(a) * 0.8; let mz = z + Std.Math.cos(a) * 0.8;
+            parts.push([mx - 0.07, y + up + 0.6, mz - 0.07, mx + 0.07, y + up + 1.2, mz + 0.07, glass, glass]);
+        }
+    } else if m.kind == 13 {
+        let angry = m.hp < m.mhp / 2;
+        let body = f ? [255, 90, 90] : (angry ? [70, 58, 40] : [128, 132, 66]);
+        let wing = f ? [235, 70, 70] : (angry ? [150, 62, 44] : [196, 176, 112]);
+        let spot = [110, 70, 130];
+        let eye = angry ? [255, 70, 40] : [255, 190, 40];
+        parts.push([x - 0.35, y + 0.4, z - 0.35, x + 0.35, y + 1.1, z + 0.35, body, body]);
+        parts.push([x - ax * 0.55 - 0.25, y + 0.35, z - az * 0.55 - 0.25, x - ax * 0.55 + 0.25, y + 0.85, z - az * 0.55 + 0.25, wing, body]);
+        let hx2 = x + ax * 0.5; let hz2 = z + az * 0.5;
+        parts.push([hx2 - 0.24, y + 0.7, hz2 - 0.24, hx2 + 0.24, y + 1.18, hz2 + 0.24, body, body]);
+        let flap = m.y < ARENA_Y + 1.4 ? 0 : Std.Math.sin(totalTime * 9) * 0.3;
+        for let side = -1; side <= 1; side += 2 {
+            let px3 = -az * side; let pz3 = ax * side;
+            for let i = 1; i <= 3; i++ {
+                let wx = x + px3 * (0.3 + i * 0.42); let wz = z + pz3 * (0.3 + i * 0.42);
+                let wy = y + 0.8 + flap * i;
+                let half = i == 2 ? 0.32 : 0.24;
+                parts.push([wx - half, wy, wz - half, wx + half, wy + 0.12, wz + half, i == 2 ? spot : wing, wing]);
+            }
+            let ex3 = hx2 + px3 * 0.14 + ax * 0.22; let ez3 = hz2 + pz3 * 0.14 + az * 0.22;
+            parts.push([ex3 - 0.07, y + 0.92, ez3 - 0.07, ex3 + 0.07, y + 1.06, ez3 + 0.07, eye, eye]);
+            parts.push([hx2 + px3 * 0.22 - 0.04, y + 1.18, hz2 + pz3 * 0.22 - 0.04, hx2 + px3 * 0.22 + 0.04, y + 1.6, hz2 + pz3 * 0.22 + 0.04, spot, spot]);
+        }
+    } else if m.kind >= 14 {
+        parts = bossParts(m, f);
     } else {
         let flash = m.fuse > 0 && Std.Math.floor(m.fuse * 8) % 2 == 0;
         let gr = f ? [255, 90, 90] : (flash ? [255, 255, 255] : [72, 172, 72]);
@@ -1727,6 +2015,753 @@ function drawMob(m, fog) {
     }
     parts.sort((a, b) => b[8] - a[8]);
     for let p of parts { drawBox(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], fog); }
+}
+
+// ── FFA waves ──────────────────────────────────────────────────────────────────
+function say(msg) { banner = msg; bannerT = 3; }
+function giveSword(id) {
+    for let i = 0; i < 36; i++ {
+        let st = slots[i];
+        if st != null && isTool(st.id) && toolType(st.id) == 3 { slots[i] = newStack(id, 1); return null; }
+    }
+    addItem(id, 1, null);
+}
+function ffaReset() {
+    fightOn = false; fightWait = 0;
+    poisonLeft = 0; poisonBeat = 0; mothCall = 12;
+    hazards = []; chillLeft = 0;
+    regentClear();
+    wave = 0; ffaQueue = []; ffaBreak = 3; ffaSpawnT = 0; ffaDead = false;
+    hp = 10; air = 10; armorTier = 0; hurtCool = 0; hurtFlash = 0; kills = 0;
+    slots = Std.Array.fill(36, null);
+    slots[0] = newStack(133, 1);    // stone sword
+    slots[1] = newStack(111, 4);    // bread
+    sel = 0; curStack = null;
+    mobs = []; arrows = []; drops = []; particles = [];
+    fx = BASE + 8.5; fz = BASE + 8.5; fy = ARENA_Y + 1.02; vy = 0;
+}
+// which enemies can appear: one new type per wave, tougher types stay rare
+function pickKind() {
+    let pool = [1, 1, 1];
+    if wave >= 2 { pool.push(6); pool.push(6); }
+    if wave >= 3 { pool.push(9); pool.push(9); }
+    if wave >= 4 { pool.push(7); pool.push(7); }
+    if wave >= 5 { pool.push(8); }
+    if wave >= 6 { pool.push(4); }
+    if wave >= 7 { pool.push(10); pool.push(10); }
+    if wave >= 10 { pool.push(8); pool.push(10); }
+    return pool[Std.Math.floor(rnd() * pool.length)];
+}
+function startWave() {
+    wave++;
+    ffaQueue = [];
+    let count = 2 + wave * 2;
+    for let i = 0; i < count; i++ { ffaQueue.push(pickKind()); }
+    // show off the newcomer of this wave first
+    let news = [1, 6, 9, 7, 8, 4, 10];
+    if wave <= news.length { ffaQueue[0] = news[wave - 1]; }
+    if wave % 5 == 0 { ffaQueue.push(11); }
+    say(wave % 5 == 0 ? "WAVE " + wave + " - THE WARLORD" : "WAVE " + wave + (wave <= news.length ? " - " + MOBDEF[news[wave - 1]].name : ""));
+    sfx("boom");
+}
+function waveReward() {
+    if wave > ffaBest { ffaBest = wave; }
+    hp = 10;
+    addItem(111, 2, null);
+    let got = "bread";
+    if wave == 1 { armorTier = 1; got = "padded armor"; }
+    if wave == 2 { giveSword(134); got = "iron sword"; }
+    if wave == 3 { armorTier = 2; got = "iron armor"; }
+    if wave == 4 { giveSword(135); got = "diamond sword"; }
+    if wave == 5 { armorTier = 3; got = "diamond armor"; }
+    if wave == 7 { giveSword(136); got = "ember sword"; }
+    if wave == 9 { armorTier = 4; got = "ember armor"; }
+    if wave == 12 { giveSword(138); got = "void blade"; }
+    say("Wave " + wave + " cleared!  Reward: " + got);
+    sfx("pickup");
+}
+function ffaSpawn(kind) {
+    let x = 0; let z = 0;
+    for let tries = 0; tries < 8; tries++ {
+        let a = rnd() * 6.283;
+        x = BASE + 8.5 + Std.Math.sin(a) * 10.4;
+        z = BASE + 8.5 + Std.Math.cos(a) * 10.4;
+        if (x - fx) * (x - fx) + (z - fz) * (z - fz) > 49 { break; }
+    }
+    mobs.push(newMob(kind, x, ARENA_Y + 1, z));
+}
+function ffaTick(dt) {
+    if !playerChunkReady() { return null; }
+    hostile = true;
+    if poisonLeft > 0 && !ffaDead && fightWait <= 0 {
+        poisonLeft -= dt; poisonBeat -= dt;
+        if poisonBeat <= 0 { poisonBeat = 2; damagePlayer(1); }
+    }
+    if fightOn && !ffaDead { updateHazards(dt); }
+    if ffaDead {
+        let reached = wave;
+        let outcome = fightCustom ? "You lost that fight" : "You fell on wave " + reached + ".  Best cleared: " + ffaBest;
+        ffaReset();
+        openFight(outcome);
+        return null;
+    }
+    if fightWait > 0 {
+        fightWait -= dt;
+        if fightWait <= 0 { ffaReset(); openFight("Victory! Pick your next fight"); }
+        return null;
+    }
+    if !fightOn { return null; }
+    if regentOn { regentTick(dt); return null; }
+    if ffaBreak > 0 {
+        ffaBreak -= dt;
+        if ffaBreak <= 0 {
+            if fightCustom { say("FIGHT!"); sfx("boom"); } else { startWave(); }
+        }
+        return null;
+    }
+    ffaSpawnT -= dt;
+    if ffaQueue.length > 0 && ffaSpawnT <= 0 && mobs.length < ARENA_CAP {
+        ffaSpawn(ffaQueue[0]);
+        ffaQueue = ffaQueue.slice(1);
+        ffaSpawnT = Std.Math.max(0.4, 1.3 - wave * 0.06);
+    }
+    if ffaQueue.length == 0 {
+        let alive = 0;
+        for let m of mobs { if m.hp > 0 { alive++; } }
+        if alive == 0 {
+            if fightCustom { fightOn = false; fightWait = 3; say("VICTORY!"); sfx("pickup"); }
+            else { waveReward(); ffaBreak = 7; }
+        }
+    }
+}
+function drawFfaHud() {
+    let left = ffaQueue.length + mobs.length;
+    let waveLine = ffaBreak > 0 ? "starting in " + Std.Math.ceil(ffaBreak) : (fightCustom ? "FIGHT" : "WAVE " + wave) + "   enemies " + left;
+    if !fightOn { waveLine = "Tab: fight menu"; }
+    if regentOn { waveLine = regStage == 3 ? "hit it!" : "survived " + regCount + " / " + REG_NEEDED; drawRegentHud(); }
+    win.color("#000000a0"); win.fillRect(SW / 2 - 150, 46, 300, 22);
+    centerText(49, fightCustom ? waveLine : waveLine + "   best " + ffaBest, 1, "#ffe08a");
+    for let m of mobs {
+        if m.kind == 11 && m.hp > 0 {
+            win.color("#000000a0"); win.fillRect(SW / 2 - 160, 74, 320, 14);
+            win.color("#d02838"); win.fillRect(SW / 2 - 158, 76, 316 * m.hp / m.mhp, 10);
+            centerText(73, "WARLORD", 1, "#ffffff");
+        }
+    }
+    for let m of mobs {
+        if m.kind == 13 && m.hp > 0 {
+            win.color("#000000a0"); win.fillRect(SW / 2 - 160, 74, 320, 14);
+            win.color("#8aa830"); win.fillRect(SW / 2 - 158, 76, 316 * m.hp / m.mhp, 10);
+            centerText(73, poisonLeft > 0 ? "BLIGHTMOTH  (you are poisoned)" : "BLIGHTMOTH", 1, "#ffffff");
+        }
+    }
+    for let m of mobs {
+        if m.kind >= 14 && m.hp > 0 {
+            win.color("#000000a0"); win.fillRect(SW / 2 - 160, 74, 320, 14);
+            win.color("#d06030"); win.fillRect(SW / 2 - 158, 76, 316 * m.hp / m.mhp, 10);
+            centerText(73, chillLeft > 0 ? MOBDEF[m.kind].name + "  (you are chilled)" : MOBDEF[m.kind].name, 1, "#ffffff");
+        }
+    }
+    if bannerT > 0 {
+        bannerT -= dt0;
+        win.color("#000000b0"); win.fillRect(0, 120, SW, 40);
+        centerText(124, banner, 2, "#ffffff");
+    }
+}
+
+// ── the Prism Regent ───────────────────────────────────────────────────────────
+function regentDropPlats() {
+    for let p of regPlats { setBlock(p[0], ARENA_Y + 1, p[1], 0); }
+    regPlats = [];
+}
+function regentClear() {
+    regentDropPlats();
+    regentOn = false; regStage = 0; regAtk = 0; regT = 0; regCount = 0; regBeams = [];
+}
+function regentBlink(m) {
+    let a = rnd() * 6.283;
+    m.x = BASE + 8.5 + Std.Math.sin(a) * 4;
+    m.z = BASE + 8.5 + Std.Math.cos(a) * 4;
+    sfx("place");
+}
+function startRegent() {
+    ffaReset();
+    fightCustom = true;
+    fightOn = true;
+    regentOn = true;
+    regStage = 1;
+    regT = 3;
+    wave = 1;
+    armorTier = foeArmor;
+    slots[0] = newStack(WEAPONS[foeWeapon], 1);
+    slots[1] = newStack(111, 16);
+    mobs.push(newMob(12, BASE + 8.5, ARENA_Y + 1, BASE + 13.5));
+    yaw = 0; pitch = 0;
+    say("The Prism Regent: you cannot touch me.");
+    mode = "play";
+}
+function regentBeam(px2, pz2, a) { regBeams.push({ x: px2, z: pz2, dx: Std.Math.cos(a), dz: Std.Math.sin(a), t: 0 }); }
+function regentNear(b, width) {
+    return Std.Math.abs((fx - b.x) * b.dz - (fz - b.z) * b.dx) < width;
+}
+function regentBegin() {
+    // the first four attacks introduce each move, then they come at random
+    let opening = [1, 3, 4, 2];
+    regAtk = regCount < 4 ? opening[regCount] : 1 + Std.Math.floor(rnd() * 4);
+    regT = 0; regShots = 0;
+    if regAtk == 1 {
+        regAxis = Std.Math.floor(rnd() * 2);
+        regDir = rnd() < 0.5 ? 1 : -1;
+        regGap = Std.Math.floor(rnd() * 13) - 6;
+        say("Crystal rows: jump, or find the gap");
+    } else if regAtk == 2 {
+        say("The floor will burn: get on a platform");
+        for let i = -2; i <= 2; i++ {
+            for let j = -2; j <= 2; j++ {
+                let x = BASE + 8 + i * 3;
+                let z = BASE + 8 + j * 3;
+                if (i + j) % 2 != 0 && blockAt(x, ARENA_Y + 1, z) == 0 && !playerOverlaps(x, ARENA_Y + 1, z) {
+                    setBlock(x, ARENA_Y + 1, z, 15);
+                    regPlats.push([x, z]);
+                }
+            }
+        }
+    } else if regAtk == 3 { say("Mirror beams: keep moving"); }
+    else { say("FREEZE when the screen turns red"); }
+}
+function regentDone() {
+    regentDropPlats();
+    regBeams = [];
+    regAtk = 0;
+    regCount++;
+    regT = regCount < 8 ? 1.2 : 0.6;
+    for let m of mobs { if m.kind == 12 { regentBlink(m); } }
+    if regCount >= REG_NEEDED {
+        regStage = 2; regT = 0;
+        say("Enough. PRISMATIC JUDGEMENT.");
+        sfx("boom");
+    }
+}
+function regentTick(dt) {
+    let boss = null;
+    for let m of mobs { if m.kind == 12 && m.hp > 0 { boss = m; } }
+    if boss == null {
+        regentClear();
+        fightOn = false; fightWait = 4;
+        say("VICTORY!  The Regent is no more");
+        sfx("pickup");
+        return null;
+    }
+    if regStage == 3 { return null; }
+    if regStage == 2 {                          // finale: three turning beams through the centre
+        regT += dt;
+        regBeams = [];
+        for let i = 0; i < 3; i++ { regentBeam(BASE + 8.5, BASE + 8.5, regT * 0.35 + i * 1.047); }
+        if regT > 2 { for let b of regBeams { if regentNear(b, 0.6) { damagePlayer(2); } } }
+        if regT > 14 {
+            regStage = 3; regBeams = [];
+            boss.x = BASE + 8.5; boss.z = BASE + 11.5;
+            say("Its prisms crack... strike now!");
+            sfx("break");
+        }
+        return null;
+    }
+    if regAtk == 0 {
+        regT -= dt;
+        if regT <= 0 { regentBegin(); }
+        return null;
+    }
+    regT += dt;
+    if regAtk == 1 {
+        if regT < 0.8 { return null; }
+        let rowPos = regDir * (-11 + (regT - 0.8) * 7);
+        let along = regAxis == 0 ? fz - (BASE + 8.5) : fx - (BASE + 8.5);
+        let across = regAxis == 0 ? fx - (BASE + 8.5) : fz - (BASE + 8.5);
+        if Std.Math.abs(along - rowPos) < 0.45 && Std.Math.abs(across - regGap) > 1.5 && fy < ARENA_Y + 1.8 { damagePlayer(2); }
+        if regT > 4 { regentDone(); }
+    } else if regAtk == 2 {
+        if regT > 2 && fy < ARENA_Y + 1.5 { damagePlayer(1); }
+        if regT > 5.5 { regentDone(); }
+    } else if regAtk == 3 {
+        if regShots < 5 && regT > regShots * 0.7 { regentBeam(fx, fz, rnd() * 3.1416); regShots++; }
+        for let b of regBeams {
+            let was = b.t;
+            b.t += dt;
+            if b.t >= 0.8 && b.t < 1.1 && regentNear(b, 0.7) { damagePlayer(2); }
+            if was < 0.8 && b.t >= 0.8 { sfx("hit"); }
+        }
+        if regT > 4.5 { regentDone(); }
+    } else {
+        let moved = Std.Math.abs(fx - regLastX) > 0.02 || Std.Math.abs(fz - regLastZ) > 0.02 || Std.Math.abs(fy - regLastY) > 0.05;
+        if regT > 1.2 && regT < 2.4 && moved { damagePlayer(2); }
+        regLastX = fx; regLastY = fy; regLastZ = fz;
+        if regT > 2.8 { regentDone(); }
+    }
+}
+// a world-space line, clipped to what is in front of the camera
+function regentLine(x1, y1, z1, x2, y2, z2, color, width) {
+    let ax = x1 - ex; let ay = y1 - ey; let az = z1 - ez;
+    let bx = x2 - ex; let by = y2 - ey; let bz = z2 - ez;
+    let xa = ax * cosY - az * sinY; let za = ax * sinY + az * cosY; let ya = ay * cosP - za * sinP; let da = za * cosP + ay * sinP;
+    let xb = bx * cosY - bz * sinY; let zb = bx * sinY + bz * cosY; let yb = by * cosP - zb * sinP; let db = zb * cosP + by * sinP;
+    let lim = 0.4;
+    if da <= lim && db <= lim { return null; }
+    if da <= lim { let t = (lim - da) / (db - da); xa += (xb - xa) * t; ya += (yb - ya) * t; da = lim; }
+    if db <= lim { let t = (lim - db) / (da - db); xb += (xa - xb) * t; yb += (ya - yb) * t; db = lim; }
+    win.color(color);
+    win.line(SW / 2 + FOCAL * xa / da, SH / 2 - FOCAL * ya / da, SW / 2 + FOCAL * xb / db, SH / 2 - FOCAL * yb / db, width);
+}
+function drawRegentFx() {
+    if !regentOn { return null; }
+    let cx = BASE + 8.5;
+    let y = ARENA_Y + 1;
+    if regStage == 1 && regAtk == 1 {
+        let rowPos = regT < 0.8 ? regDir * -11 : regDir * (-11 + (regT - 0.8) * 7);
+        for let i = -11; i <= 11; i++ {
+            if Std.Math.abs(i - regGap) <= 1 || i * i + rowPos * rowPos > 132 { continue; }
+            let x = regAxis == 0 ? cx + i : cx + rowPos;
+            let z = regAxis == 0 ? cx + rowPos : cx + i;
+            drawBox(x - 0.3, y, z - 0.3, x + 0.3, y + 0.5, z + 0.3, [190, 140, 255], [140, 90, 220], 0);
+            drawBox(x - 0.12, y + 0.5, z - 0.12, x + 0.12, y + 0.8, z + 0.12, [240, 220, 255], [200, 170, 255], 0);
+        }
+    }
+    if regStage == 1 && regAtk == 2 && regT > 1 {
+        let hot = regT > 2;
+        for let i = -9; i <= 9; i += 3 {
+            for let j = -9; j <= 9; j += 3 {
+                let x = cx + i + 1.5; let z = cx + j + 1.5;
+                drawBox(x - 0.4, y, z - 0.4, x + 0.4, y + (hot ? 0.25 : 0.04), z + 0.4, hot ? [255, 150, 30] : [150, 70, 30], [200, 60, 20], 0);
+            }
+        }
+    }
+    for let b of regBeams {
+        let firing = regStage == 2 ? regT > 2 : b.t >= 0.8;
+        if regStage == 1 && b.t > 1.1 { continue; }
+        let col = firing ? "#ffffff" : "#ff60c0";
+        // short pieces keep long beams steady near the camera
+        for let k = -12; k < 12; k += 3 {
+            regentLine(b.x + b.dx * k, y + 0.9, b.z + b.dz * k, b.x + b.dx * (k + 3), y + 0.9, b.z + b.dz * (k + 3), col, firing ? 10 : 2);
+        }
+    }
+    if regStage == 1 && regAtk == 4 && regT > 1.2 && regT < 2.4 { win.color("#ff101060"); win.fillRect(0, 0, SW, SH); }
+}
+function drawRegentHud() {
+    win.color("#000000a0"); win.fillRect(SW / 2 - 160, 74, 320, 14);
+    if regStage == 3 {
+        for let m of mobs { if m.kind == 12 { win.color("#b070ff"); win.fillRect(SW / 2 - 158, 76, 316 * m.hp / m.mhp, 10); } }
+        centerText(73, "PRISM REGENT - SHATTERED", 1, "#ffffff");
+    } else {
+        win.color("#5a3a90"); win.fillRect(SW / 2 - 158, 76, 316 * regCount / REG_NEEDED, 10);
+        centerText(73, regStage == 2 ? "PRISMATIC JUDGEMENT" : "PRISM REGENT", 1, "#ffffff");
+    }
+}
+
+// ── the Blightmoth ─────────────────────────────────────────────────────────────
+function startMoth() {
+    ffaReset();
+    fightCustom = true;
+    fightOn = true;
+    wave = foeLevel;
+    armorTier = foeArmor;
+    slots[0] = newStack(WEAPONS[foeWeapon], 1);
+    slots[1] = newStack(111, 16);
+    mobs.push(newMob(13, BASE + 8.5, ARENA_Y + 4, BASE + 14.5));
+    yaw = 0; pitch = 0.2;
+    say("The Blightmoth wakes");
+    mode = "play";
+}
+function shootSpore(m, turn) {
+    let x = m.x; let y = m.y + 0.6; let z = m.z;
+    let dx = fx - x; let dz = fz - z;
+    let d = Std.Math.sqrt(dx * dx + dz * dz) + 0.001;
+    let t = d / 12 + 0.15;
+    let c = Std.Math.cos(turn); let sn = Std.Math.sin(turn);
+    arrows.push({ x: x, y: y, z: z, vx: (dx * c - dz * sn) / t, vy: (fy + 0.5 - y + 4.5 * t * t) / t, vz: (dz * c + dx * sn) / t, life: 0, orb: false, spore: true, dmg: m.atk });
+}
+function burstSpore(a) {
+    let dx = fx - a.x; let dy = fy + 0.9 - a.y; let dz = fz - a.z;
+    if dx * dx + dy * dy + dz * dz < 5 { damagePlayer(a.dmg); poisonLeft = 6; poisonBeat = 2; toast("Poisoned!"); }
+    spawnParticles(a.x - 0.5, a.y - 0.3, a.z - 0.5, 6);
+    sfx("break");
+}
+function mothTick(m, dt) {
+    m.hurt -= dt;
+    if ffaBreak > 0 || !fightOn { return null; }
+    let angry = m.hp < m.mhp / 2;
+    if angry && m.spm < 2 {
+        m.spm = 2; m.df += 3; m.cool3 = 2;
+        say("Its shell hardens. It is furious!");
+        sfx("boom");
+    }
+    mothCall -= dt;
+    if mothCall <= 0 {
+        mothCall = 12;
+        if ffaQueue.length < 4 { ffaQueue.push(6); ffaQueue.push(6); say("The brood answers"); }
+    }
+    let dx = fx - m.x; let dz = fz - m.z;
+    let d = Std.Math.sqrt(dx * dx + dz * dz) + 0.001;
+    m.ax = dx / d; m.az = dz / d;
+    m.timer += dt;
+    if m.timer > 12 { m.timer = 0; }
+    let goalY = ARENA_Y + 3.2 + Std.Math.sin(totalTime * 2) * 0.4;
+    if m.fuse > 0 {                                   // diving at you
+        m.fuse -= dt;
+        m.x += m.dx * 13 * dt; m.z += m.dz * 13 * dt;
+        goalY = fy + 0.3;
+        if d < 1.3 && hurtCool <= 0 { damagePlayer(m.atk + 1); launchPlayer(m); m.fuse = 0; }
+    } else if m.timer > 10 {                         // tired: it lands, your chance
+        goalY = ARENA_Y + 1.05;
+    } else {
+        let pull = d > 7 ? 4.5 : (d < 5 ? -4.5 : 0);
+        m.x += (m.ax * pull - m.az * 4.2) * dt;
+        m.z += (m.az * pull + m.ax * 4.2) * dt;
+        m.cool2 -= dt;
+        if m.cool2 <= 0 {
+            m.cool2 = angry ? 1.0 : 1.5;
+            shootSpore(m, 0);
+            if angry { shootSpore(m, 0.35); shootSpore(m, -0.35); }
+        }
+        if angry {
+            m.cool3 -= dt;
+            if m.cool3 <= 0 { m.cool3 = 3.2; m.fuse = 0.9; m.dx = m.ax; m.dz = m.az; say("It dives!"); }
+        }
+    }
+    m.y += (goalY - m.y) * Std.Math.min(1, dt * 3);
+    let ox2 = m.x - (BASE + 8.5); let oz2 = m.z - (BASE + 8.5);
+    let r = Std.Math.sqrt(ox2 * ox2 + oz2 * oz2);
+    if r > 10 { m.x = BASE + 8.5 + ox2 / r * 10; m.z = BASE + 8.5 + oz2 / r * 10; }
+}
+
+// ── mega bosses ────────────────────────────────────────────────────────────────
+function startBoss(kind) {
+    if kind == 12 { startRegent(); return null; }
+    if kind == 13 { startMoth(); return null; }
+    ffaReset();
+    fightCustom = true;
+    fightOn = true;
+    wave = foeLevel;
+    armorTier = foeArmor;
+    slots[0] = newStack(WEAPONS[foeWeapon], 1);
+    slots[1] = newStack(111, 24);
+    mobs.push(newMob(kind, BASE + 8.5, ARENA_Y + 1, BASE + 15.5));
+    yaw = 0; pitch = 0;
+    say(MOBDEF[kind].name + " approaches");
+    mode = "play";
+}
+function addHazard(shape, x, z, r, delay, dmg) {
+    if hazards.length < 24 { hazards.push({ shape: shape, x: x, z: z, r: r, t: 0, delay: delay, dmg: dmg, fired: false }); }
+}
+// shape 0: marked circle that erupts after `delay`; shape 1: ring that spreads outwards (jump it)
+function updateHazards(dt) {
+    chillLeft -= dt;
+    let keep = [];
+    for let h of hazards {
+        h.t += dt;
+        let dx = fx - h.x; let dz = fz - h.z;
+        let d = Std.Math.sqrt(dx * dx + dz * dz);
+        if h.shape == 0 {
+            if !h.fired && h.t >= h.delay {
+                h.fired = true;
+                sfx("break");
+                if d < h.r + 0.3 { damagePlayer(h.dmg); }
+            }
+            if h.t < h.delay + 0.35 { keep.push(h); }
+        } else {
+            let r = (h.t - h.delay) * 7.5;
+            if r > 0 && Std.Math.abs(d - r) < 0.45 && fy < ARENA_Y + 1.55 { damagePlayer(h.dmg); }
+            if r < 14 { keep.push(h); }
+        }
+    }
+    hazards = keep;
+}
+function bossClamp(m) {
+    let dx = m.x - (BASE + 8.5); let dz = m.z - (BASE + 8.5);
+    let r = Std.Math.sqrt(dx * dx + dz * dz);
+    if r <= 10 { return false; }
+    m.x = BASE + 8.5 + dx / r * 10; m.z = BASE + 8.5 + dz / r * 10;
+    return true;
+}
+function bossTick(m, dt) {
+    m.hurt -= dt;
+    if ffaBreak > 0 || !fightOn { return null; }
+    let def = MOBDEF[m.kind];
+    let angry = m.hp < m.mhp / 2;
+    if angry && m.spm < 2 { m.spm = 2; say("The " + def.name + " is enraged!"); sfx("boom"); }
+    let haste = angry ? 0.65 : 1;
+    let dx = fx - m.x; let dz = fz - m.z;
+    let d = Std.Math.sqrt(dx * dx + dz * dz) + 0.001;
+    let ux = dx / d; let uz = dz / d;
+    let walk = def.speed * (angry ? 1.35 : 1);
+    m.cool2 -= dt; m.cool3 -= dt; m.cool -= dt;
+    if m.fuse <= 0 && m.timer <= 0 { m.ax = ux; m.az = uz; }
+
+    if m.kind == 14 {                       // tortoise: stomps shockwaves and calls down embers
+        if d > 2 { m.x += ux * walk * dt; m.z += uz * walk * dt; }
+        if m.cool2 <= 0 { m.cool2 = 3.2 * haste; addHazard(1, m.x, m.z, 0, 0.6, m.atk); say("It stomps: jump!"); }
+        if m.cool3 <= 0 {
+            m.cool3 = 2.6 * haste;
+            addHazard(0, fx, fz, 1.5, 0.9, m.atk);
+            for let i = 0; i < (angry ? 5 : 2); i++ { addHazard(0, fx + (rnd() - 0.5) * 9, fz + (rnd() - 0.5) * 9, 1.5, 1.1, m.atk); }
+        }
+    } else if m.kind == 15 {                // stag: lines up, then charges
+        if m.timer > 0 {
+            m.timer -= dt;
+            if m.timer <= 0 { m.fuse = 0.9; sfx("hit"); }
+        } else if m.fuse > 0 {
+            m.fuse -= dt;
+            m.x += m.dx * 17 * dt; m.z += m.dz * 17 * dt;
+            if d < 1.5 && m.cool <= 0 && fy < ARENA_Y + 2.8 { m.cool = 1; damagePlayer(m.atk + 1); launchPlayer(m); chillLeft = 2; }
+            if bossClamp(m) || m.fuse <= 0 {
+                m.fuse = 0;
+                addHazard(1, m.x, m.z, 0, 0.3, m.atk);
+                m.cool3 = angry ? 0.6 : 2;
+            }
+        } else {
+            m.x += (ux * (d > 5 ? 1 : -1) - uz) * walk * 0.6 * dt;
+            m.z += (uz * (d > 5 ? 1 : -1) + ux) * walk * 0.6 * dt;
+            if m.cool3 <= 0 { m.timer = angry ? 0.55 : 0.85; m.dx = ux; m.dz = uz; m.cool3 = 3; }
+        }
+        if m.cool2 <= 0 { m.cool2 = 2.4 * haste; addHazard(0, fx, fz, 1.8, 0.8, m.atk - 1); }
+    } else if m.kind == 16 {                // bell: tolls double rings, lightning follows you
+        m.x += (ux * (d > 6 ? 1 : -1) - uz) * walk * 0.6 * dt;
+        m.z += (uz * (d > 6 ? 1 : -1) + ux) * walk * 0.6 * dt;
+        if m.cool2 <= 0 { m.cool2 = 0.9 * haste; addHazard(0, fx, fz, 1.2, 0.65, m.atk); }
+        if m.cool3 <= 0 {
+            m.cool3 = 5 * haste;
+            addHazard(1, m.x, m.z, 0, 0.7, m.atk);
+            addHazard(1, m.x, m.z, 0, 1.5, m.atk);
+            if angry { addHazard(1, m.x, m.z, 0, 2.3, m.atk); }
+            say("The bell tolls: jump the rings");
+        }
+    } else if m.kind == 18 {                // burrower: tunnels after you, erupts, spits sand
+        if m.fuse > 0 {
+            let was = m.fuse;
+            m.fuse -= dt;
+            if m.fuse > 0.8 && d > 0.3 { m.x += ux * walk * 2 * dt; m.z += uz * walk * 2 * dt; }
+            if was > 0.8 && m.fuse <= 0.8 { addHazard(0, m.x, m.z, 2.4, 0.8, m.atk + 1); }
+            if m.fuse <= 0 {
+                m.cool3 = 5 * haste; m.cool2 = 0.8; sfx("boom");
+                if angry { addHazard(1, m.x, m.z, 0, 0.5, m.atk); }
+            }
+        } else {
+            if m.cool2 <= 0 {
+                m.cool2 = 1.8 * haste;
+                let lines = angry ? 1 : 0;
+                for let side = -lines; side <= lines; side++ {
+                    let lx3 = ux - uz * side * 0.4; let lz3 = uz + ux * side * 0.4;
+                    for let i = 1; i <= 5; i++ { addHazard(0, m.x + lx3 * i * 2, m.z + lz3 * i * 2, 1.0, 0.5 + i * 0.15, m.atk - 1); }
+                }
+            }
+            if m.cool3 <= 0 { m.fuse = 2.6; sfx("break"); say("It burrows: watch the sand!"); }
+        }
+    } else {                                // angler: drags you in, then the floor bites
+        m.x += ux * walk * dt * (d > 3 ? 1 : 0); m.z += uz * walk * dt * (d > 3 ? 1 : 0);
+        if m.fuse > 0 {
+            m.fuse -= dt;
+            let tug = (angry ? 3.4 : 2.6) * dt;
+            if d > 1.5 && !hits(fx - ux * tug, fy, fz - uz * tug) { fx -= ux * tug; fz -= uz * tug; }
+        }
+        if m.cool3 <= 0 {
+            m.cool3 = 6 * haste; m.fuse = 2.4;
+            addHazard(0, m.x, m.z, 3.2, 2, m.atk + 1);
+            say("It drags you in: run!");
+        }
+        if m.cool2 <= 0 {
+            m.cool2 = 2.2 * haste;
+            let turn = rnd() * 6.283;
+            for let i = 0; i < 4; i++ { addHazard(0, fx + Std.Math.sin(turn + i * 1.5708) * 2, fz + Std.Math.cos(turn + i * 1.5708) * 2, 1.1, 1, m.atk - 1); }
+            addHazard(0, fx, fz, 1.1, 1.3, m.atk - 1);
+        }
+    }
+    if m.kind != 16 && !(m.kind == 18 && m.fuse > 0) && d < def.w + 0.8 && m.cool <= 0 && fy < ARENA_Y + 2.6 { m.cool = 1.2; damagePlayer(m.atk); launchPlayer(m); }
+    bossClamp(m);
+    m.y = m.kind == 16 ? ARENA_Y + 2 + Std.Math.sin(totalTime * 2) * 0.4 : ARENA_Y + 1;
+    if m.kind == 18 && m.fuse > 0 { m.y = ARENA_Y - 4; }
+}
+function drawHazardRing(x, z, r, color, width) {
+    let y = ARENA_Y + 1.08;
+    for let i = 0; i < 16; i++ {
+        let a = i * 0.3927; let b = (i + 1) * 0.3927;
+        regentLine(x + Std.Math.sin(a) * r, y, z + Std.Math.cos(a) * r, x + Std.Math.sin(b) * r, y, z + Std.Math.cos(b) * r, color, width);
+    }
+}
+function drawHazards() {
+    for let h of hazards {
+        if h.shape == 0 {
+            if h.t < h.delay {
+                drawHazardRing(h.x, h.z, h.r, "#ff4030", 2);
+                drawHazardRing(h.x, h.z, h.r * h.t / h.delay, "#ffb040", 2);
+            } else {
+                drawBox(h.x - 0.35, ARENA_Y + 1, h.z - 0.35, h.x + 0.35, ARENA_Y + 4, h.z + 0.35, [255, 245, 190], [255, 170, 70], 0);
+            }
+        } else if h.t >= h.delay {
+            drawHazardRing(h.x, h.z, (h.t - h.delay) * 7.5, "#ffffff", 6);
+        }
+    }
+    for let m of mobs {   // the stag shows where it is about to charge
+        if m.kind == 18 && m.fuse > 0 {
+            let y = ARENA_Y + 1;
+            drawBox(m.x - 0.8, y, m.z - 0.8, m.x + 0.8, y + 0.2, m.z + 0.8, [222, 190, 120], [180, 145, 85], 0);
+            drawBox(m.x - 0.4, y + 0.2, m.z - 0.4, m.x + 0.4, y + 0.45, m.z + 0.4, [235, 208, 140], [195, 160, 98], 0);
+        }
+        if m.kind == 15 && m.timer > 0 { regentLine(m.x, ARENA_Y + 1.1, m.z, m.x + m.dx * 14, ARENA_Y + 1.1, m.z + m.dz * 14, "#80e0ff", 8); }
+    }
+}
+function bossParts(m, f) {
+    let x = m.x; let y = m.y; let z = m.z;
+    let ax = m.ax; let az = m.az;
+    let sx3 = -az; let sz3 = ax;          // sideways
+    let red = [255, 90, 90];
+    let out = [];
+    // a cube of half-width w, `fw` ahead and `sd` to the side of the boss, from height lo to hi
+    let cube = (fw, sd, w, lo, hi, col) => {
+        let cx = x + ax * fw + sx3 * sd; let cz = z + az * fw + sz3 * sd;
+        out.push([cx - w, y + lo, cz - w, cx + w, y + hi, cz + w, f ? red : col, f ? red : col]);
+    };
+    if m.kind == 14 {
+        let rock = [74, 58, 52]; let lava = [255, 130, 30];
+        cube(0, 0, 0.8, 0.45, 1.1, rock);
+        cube(0, 0, 0.55, 1.1, 1.5, rock);
+        cube(0, 0, 0.22, 1.5, 1.8, lava);
+        cube(1.05, 0, 0.3, 0.5, 1.05, [120, 90, 70]);
+        cube(1.38, 0, 0.07, 0.75, 0.9, lava);
+        for let i = -1; i <= 1; i += 2 { cube(0.55, i * 0.65, 0.22, 0, 0.45, rock); cube(-0.55, i * 0.65, 0.22, 0, 0.45, rock); }
+    } else if m.kind == 15 {
+        let pelt = [220, 236, 250]; let ice = [110, 200, 255];
+        for let i = -1; i <= 1; i += 2 { cube(0.45, i * 0.28, 0.11, 0, 0.9, [150, 180, 210]); cube(-0.45, i * 0.28, 0.11, 0, 0.9, [150, 180, 210]); }
+        cube(0.2, 0, 0.38, 0.9, 1.55, pelt);
+        cube(-0.35, 0, 0.34, 0.9, 1.45, pelt);
+        cube(0.75, 0, 0.2, 1.35, 2.0, pelt);
+        cube(0.98, 0, 0.14, 1.55, 1.85, pelt);
+        for let i = -1; i <= 1; i += 2 { cube(0.75, i * 0.3, 0.06, 2.0, 2.5, ice); cube(0.75, i * 0.55, 0.06, 2.25, 2.85, ice); cube(0.75, i * 0.42, 0.07, 2.25, 2.37, ice); }
+    } else if m.kind == 16 {
+        let bronze = [190, 140, 60]; let dark = [120, 84, 36]; let spark = [150, 220, 255];
+        cube(0, 0, 0.75, 0.2, 0.5, dark);
+        cube(0, 0, 0.6, 0.5, 1.3, bronze);
+        cube(0, 0, 0.42, 1.3, 1.75, bronze);
+        cube(0, 0, 0.12, 1.75, 2.2, dark);
+        cube(0, 0, 0.14, -0.2, 0.2, spark);
+        for let i = 0; i < 4; i++ { let a = totalTime * 2 + i * 1.5708; cube(Std.Math.sin(a) * 1.2, Std.Math.cos(a) * 1.2, 0.1, 0.9, 1.2, spark); }
+    } else if m.kind == 18 {
+        if m.fuse > 0 { return out; }
+        let shell = [196, 150, 84]; let band = [140, 98, 56]; let maw = [90, 30, 30]; let tooth = [240, 232, 200];
+        let sway = Std.Math.sin(totalTime * 3) * 0.15;
+        cube(-0.2, 0, 0.75, 0, 0.55, shell);
+        cube(-0.1, sway * 0.5, 0.6, 0.55, 0.95, band);
+        cube(0, sway, 0.62, 0.95, 1.6, shell);
+        cube(0.1, sway, 0.5, 1.6, 1.95, band);
+        cube(0.25, sway, 0.55, 1.95, 2.55, shell);
+        cube(0.82, sway, 0.22, 2.05, 2.45, maw);
+        for let i = -1; i <= 1; i += 2 {
+            cube(1.02, sway + i * 0.2, 0.07, 2.35, 2.55, tooth);
+            cube(1.02, sway + i * 0.2, 0.07, 1.95, 2.15, tooth);
+            cube(0.5, sway + i * 0.5, 0.09, 2.55, 2.95, band);
+        }
+    } else {
+        let hide = [28, 52, 78]; let fin = [44, 100, 118]; let lamp = [180, 255, 200];
+        cube(-0.1, 0, 0.75, 0.25, 1.45, hide);
+        cube(0.7, 0, 0.45, 0.1, 0.45, hide);
+        for let i = -1; i <= 1; i++ { cube(1.05, i * 0.26, 0.06, 0.45, 0.72, [235, 235, 215]); }
+        for let i = -1; i <= 1; i += 2 { cube(0.62, i * 0.38, 0.12, 1.1, 1.32, lamp); cube(-0.2, i * 0.95, 0.22, 0.55, 0.85, fin); }
+        cube(-0.95, 0, 0.25, 0.55, 1.25, fin);
+        cube(0.3, 0, 0.06, 1.45, 2.15, fin);
+        cube(0.65, 0, 0.06, 2.05, 2.15, fin);
+        cube(1.0, 0, 0.16, 1.8, 2.12, lamp);
+    }
+    return out;
+}
+
+// ── fight menu ─────────────────────────────────────────────────────────────────
+function openFight(msg) {
+    bossPage = false;
+    fightNote = msg;
+    releaseMouse();
+    leftHeld = false;
+    mode = "fight";
+}
+function foeTotal() {
+    let total = 0;
+    for let n of foeCount { total += n; }
+    return total;
+}
+function startFight(custom) {
+    ffaReset();
+    regentOn = false;
+    fightCustom = custom;
+    fightOn = true;
+    if custom {
+        wave = foeLevel;              // enemy strength follows the chosen level
+        armorTier = foeArmor;
+        slots[0] = newStack(WEAPONS[foeWeapon], 1);
+        slots[1] = newStack(111, 16);
+        // mix the chosen enemies instead of sending one type at a time
+        for let r2 = 0; r2 < 9; r2++ {
+            for let i = 0; i < FOES.length; i++ { if foeCount[i] > r2 { ffaQueue.push(FOES[i]); } }
+        }
+    }
+    say("Get ready!");
+    mode = "play";
+}
+function frameFight(events) {
+    for let e of events {
+        if e.type == "key" && e.down {
+            let k = e.code != null && e.code != "" ? e.code : e.key;
+            if k == "Escape" { mode = "pause"; return null; }
+        }
+    }
+    drawPlay();
+    win.color("#000000c0"); win.fillRect(0, 0, SW, SH);
+    if bossPage {
+        centerText(20, "MEGA BOSSES", 3, "#ffffff");
+        centerText(80, "level " + foeLevel + ", " + itemName(WEAPONS[foeWeapon]) + " (change these on the previous page)", 1, "#ffe08a");
+        for let i = 0; i < 7; i++ {
+            let bx = 60 + (i % 2) * 350;
+            let by = 116 + Std.Math.floor(i / 2) * 66;
+            if button(bx, by, 330, 52, MOBDEF[12 + i].name, true) { bossPage = false; startBoss(12 + i); return null; }
+        }
+        if button(250, 400, 300, 44, "Back", true) { bossPage = false; }
+        return null;
+    }
+    centerText(12, "FIGHT MENU", 3, "#ffffff");
+    centerText(62, fightNote, 1, "#ffe08a");
+
+    win.color("#161b2e"); win.fillRect(30, 84, 450, 340);
+    win.color("#8d99c4"); win.rect(30, 84, 450, 340);
+    win.text(44, 92, "Choose your opponents (max 9 each)", { scale: 1, color: "#aab6e0" });
+    for let i = 0; i < FOES.length; i++ {
+        let ry = 116 + i * 38;
+        win.text(44, ry + 2, MOBDEF[FOES[i]].name, { scale: 1, color: foeCount[i] > 0 ? "#ffffff" : "#9aa7d6" });
+        win.text(44, ry + 18, FOEINFO[i], { scale: 1, color: "#6f7aa8" });
+        if sbutton(350, ry + 2, 30, 28, "-", foeCount[i] > 0) { foeCount[i] = foeCount[i] - 1; sfx("click"); }
+        win.text(404, ry + 8, "" + foeCount[i], { scale: 1, color: "#ffffff" });
+        if sbutton(434, ry + 2, 30, 28, "+", foeCount[i] < 9) { foeCount[i] = foeCount[i] + 1; sfx("click"); }
+    }
+
+    win.color("#161b2e"); win.fillRect(494, 84, 276, 340);
+    win.color("#8d99c4"); win.rect(494, 84, 276, 340);
+    win.text(508, 100, "Enemy level", { scale: 1, color: "#aab6e0" });
+    if sbutton(636, 94, 30, 28, "-", foeLevel > 1) { foeLevel--; sfx("click"); }
+    win.text(686, 100, "" + foeLevel, { scale: 1, color: "#ffffff" });
+    if sbutton(726, 94, 30, 28, "+", foeLevel < 20) { foeLevel++; sfx("click"); }
+    win.text(508, 134, "Your sword", { scale: 1, color: "#aab6e0" });
+    if sbutton(508, 152, 248, 30, itemName(WEAPONS[foeWeapon]), true) { foeWeapon = (foeWeapon + 1) % WEAPONS.length; sfx("click"); }
+    win.text(508, 192, "Your armor", { scale: 1, color: "#aab6e0" });
+    if sbutton(508, 210, 248, 30, foeArmor == 0 ? "none" : ARMORNAMES[foeArmor - 1], true) { foeArmor = (foeArmor + 1) % 5; sfx("click"); }
+    if sbutton(508, 256, 120, 30, "Random", true) {
+        for let i = 0; i < FOES.length; i++ { foeCount[i] = i == 7 ? 0 : Std.Math.floor(rnd() * 3); }
+        sfx("click");
+    }
+    if sbutton(636, 256, 120, 30, "Clear", true) {
+        for let i = 0; i < FOES.length; i++ { foeCount[i] = 0; }
+        sfx("click");
+    }
+    win.text(508, 304, "enemies picked: " + foeTotal(), { scale: 1, color: "#ffffff" });
+    if button(508, 330, 248, 44, "Fight!", foeTotal() > 0) { startFight(true); return null; }
+    win.text(508, 390, "uses the settings above", { scale: 1, color: "#6f7aa8" });
+
+    if button(30, 436, 360, 44, "Endless waves", true) { startFight(false); return null; }
+    if button(410, 436, 360, 44, "Mega bosses", true) { bossPage = true; }
+    centerText(484, "Esc: pause menu     Tab during play: back here", 1, "#9aa7d6");
 }
 
 // ── picking: voxel DDA from the eye along the view direction ───────────────────────────────
@@ -1830,7 +2865,7 @@ function saveWorld() {
     let data = {
         version: 1, id: world.id, name: world.name, seed: world.seed, created: world.created, played: Std.Date.now(),
         player: { x: fx - BASE, y: fy, z: fz - BASE, yaw: yaw, pitch: pitch, fly: fly },
-        sel: sel, hostile: hostile, mode: gameMode, slots: serStacks(slots), tes: serTEs(), hp: hp, dayT: dayT, edits: list,
+        sel: sel, hostile: hostile, mode: gameMode, slots: serStacks(slots), tes: serTEs(), hp: hp, armor: armorTier, ffaBest: ffaBest, dayT: dayT, edits: list,
     };
     try {
         FS.CreateDirectories(saveDir);
@@ -1902,6 +2937,13 @@ function enterWorld(data) {
     hostile = data.hostile != false;
     mobs = []; hurtCool = 0; hurtFlash = 0; spawnT = 3; kills = 0;
     gameMode = data.mode != null ? data.mode : "creative";
+    arena = gameMode == "ffa";
+    SKY = arena ? [250, 140, 110] : [135, 190, 235];   // sunset sky over the arena
+    lvNow = -1;
+    armorTier = data.armor != null ? data.armor : 0;
+    ffaBest = data.ffaBest != null ? data.ffaBest : 0;
+    bannerT = 0;
+    if forceView <= 0 { setView(arena ? 11 : cfg.view); }
     slots = loadStacks(data.slots, 36);
     loadTEs(data.tes);
     drops = []; particles = []; arrows = []; curStack = null;
@@ -1909,6 +2951,13 @@ function enterWorld(data) {
     dayT = data.dayT != null ? data.dayT : 40;
     air = 10; regenT = 0; drownT = 1;
     vy = 0;
+    if arena {   // every visit is a fresh run; only your best wave is kept
+        ffaReset();
+        dayT = 146;
+        fly = false; yaw = 0.7; pitch = -0.1;
+        needSpawn = false;
+        say("FFA - survive the waves");
+    }
     mode = "loading";
     lastSave = totalTime;
 }
@@ -2092,8 +3141,8 @@ function frameNewWorld(events) {
         let shown = vals[f] + (newField == f && Std.Math.floor(totalTime * 2) % 2 == 0 ? "_" : "");
         win.text(190, fy2 + 19, shown, { scale: 2, color: "#ffffff" });
     }
-    if button(180, 284, 440, 36, newMode == "survival" ? "Mode: Survival" : "Mode: Creative", true) {
-        newMode = newMode == "survival" ? "creative" : "survival";
+    if button(180, 284, 440, 36, newMode == "ffa" ? "Mode: FFA arena" : (newMode == "survival" ? "Mode: Survival" : "Mode: Creative"), true) {
+        newMode = newMode == "creative" ? "survival" : (newMode == "survival" ? "ffa" : "creative");
     }
     if button(180, 328, 210, 40, "Create", newName.length > 0) { win.textInput(false); createWorld(newName, newSeed); return null; }
     if button(410, 328, 210, 40, "Back", true) { win.textInput(false); mode = "menu"; }
@@ -2112,6 +3161,7 @@ function frameLoading() {
         if needSpawn { fy = surfaceY(Std.Math.floor(fx), Std.Math.floor(fz)) + 0.02; needSpawn = false; }
         mode = "play";
         helpTime = demo ? 0 : 8;
+        if arena { helpTime = 0; openFight("Who do you want to fight?"); }
     }
 }
 
@@ -2161,7 +3211,9 @@ function drawHud(fps) {
         let hs = slots[sel];
         if hs != null { centerText(SH - 100, itemName(hs.id), 1, "#ffffff"); }
     }
-    if gameMode == "survival" {
+    if armorTier > 0 { win.text(SW / 2 - 60, SH - 72, ARMORNAMES[armorTier - 1], { scale: 1, color: "#d6e4ff" }); }
+    if gameMode == "ffa" { drawFfaHud(); }
+    if gameMode != "creative" {
         for let i = 0; i < 10; i++ {
             let hx2 = SW / 2 - 225 + i * 15;
             let hy2 = SH - 70;
@@ -2229,7 +3281,14 @@ function useItem() {
     let st = slots[sel];
     if st == null { return null; }
     if foodVal(st.id) > 0 { eatHeld(); return null; }
-    if st.id < 100 && st.id != 12 && target != null && !playerOverlaps(target.px, target.py, target.pz) {
+    if isArmor(st.id) {
+        let prevTier = armorTier;
+        armorTier = st.id - 139;
+        slots[sel] = prevTier > 0 ? newStack(139 + prevTier, 1) : null;
+        toast("Armor on");
+        return null;
+    }
+    if !arena && st.id < 100 && st.id != 12 && target != null && !playerOverlaps(target.px, target.py, target.pz) {
         setBlock(target.px, target.py, target.pz, st.id);
         sfx("place");
         swingT = 0.2;
@@ -2264,8 +3323,9 @@ function framePlay(dt, events) {
             let k = e.code != null && e.code != "" ? e.code : e.key;
             if k == "Escape" { releaseMouse(); mode = "pause"; return null; }
             if k >= "1" && k <= "9" && k.length == 1 { sel = Std.int(k) - 1; }
+            if k == "Tab" && arena { openFight("Starting a new fight ends the current one"); return null; }
             if k == KEYS.kinv { releaseMouse(); openInventory(); return null; }
-            if k == KEYS.kfly { fly = !fly; }
+            if k == KEYS.kfly && !arena { fly = !fly; }
             if k == KEYS.keat { eatHeld(); }
             if k == KEYS.kdrop { dropHeld(); }
             if k == KEYS.kchat { releaseMouse(); openChat(""); return null; }
@@ -2277,7 +3337,7 @@ function framePlay(dt, events) {
     if helpTime > 0 { helpTime -= dt; }
     hurtCool -= dt;
     hurtFlash -= dt;
-    updateTime(dt);
+    updateTime(arena ? 0 : dt);
     survivalTick(dt);
 
     if demo {
@@ -2324,13 +3384,14 @@ function framePlay(dt, events) {
     updateParticles(dt);
     updateFurnaces(dt);
     updateArrows(dt);
+    if gameMode == "ffa" { ffaTick(dt); }
     setCamera();
     target = playerChunkReady() ? pick() : null;
     let hitm = false;
     if click == 1 { hitm = hitMob(); if hitm { swingT = 0.28; mineProg = 0; mineKey = ""; } }
     mineCool -= dt;
     if swingT > 0 { swingT -= dt; }
-    if leftHeld && !hitm && target != null && (captured || demo) && target.y > 0 && blockAt(target.x, target.y, target.z) != 21 {
+    if leftHeld && !arena && !hitm && target != null && (captured || demo) && target.y > 0 && blockAt(target.x, target.y, target.z) != 21 {
         let key = target.x + "," + target.y + "," + target.z;
         if key != mineKey { mineKey = key; mineProg = 0; }
         if mineCool <= 0 {
@@ -2390,6 +3451,8 @@ function drawPlay() {
     if target != null { drawTargetBox(target); if mineProg > 0 { drawCracks(target, Std.Math.floor(mineProg * 9.99)); } }
     drawParticles();
     drawArrows();
+    drawRegentFx();
+    drawHazards();
     if cfg.showHand { drawHand(); }
     drawHud(fpsShown);
 }
@@ -2417,6 +3480,7 @@ function findItemId(name) {
     for let i = 0; i < q.length; i++ { norm += q[i] == "_" ? " " : q[i]; }
     for let id = 1; id < 21; id++ { if id != 12 && BNAMES[id] == norm { return id; } }
     for let id = 100; id <= 111; id++ { if ITEMNAMES[id - 100] == norm { return id; } }
+    for let id = 136; id < 144; id++ { if id != 139 && itemName(id) == norm { return id; } }
     for let id = 120; id < 136; id++ { if itemName(id) == norm { return id; } }
     return -1;
 }
@@ -2443,7 +3507,8 @@ function runCommand(line) {
         chatSay("/kill  /heal  /fly  /clear  /seed  /pos  /spawn  /setblock x y z block  /view n  /fov n  /difficulty peaceful|normal  /say msg", "#ffe08a");
     } else if cmd == "gamemode" || cmd == "gm" {
         let a = parts.length > 1 ? parts[1].toLowerCase() : "";
-        if a == "c" || a == "creative" || a == "1" { gameMode = "creative"; chatSay("Game mode: creative"); }
+        if arena { chatSay("the arena is always FFA", "#ff9090"); }
+        else if a == "c" || a == "creative" || a == "1" { gameMode = "creative"; chatSay("Game mode: creative"); }
         else if a == "s" || a == "survival" || a == "0" { gameMode = "survival"; chatSay("Game mode: survival"); }
         else { chatSay("usage: /gamemode creative|survival", "#ff9090"); }
     } else if cmd == "time" {
@@ -2590,6 +3655,9 @@ function framePause(events) {
         refreshWorlds();
         menuSel = 0;
         mode = "menu";
+    }
+    if arena && mode == "pause" {
+        if button(250, 430, 300, 48, "Fight menu", true) { openFight("Starting a new fight ends the current one"); }
     }
 }
 let settingsFrom = "menu";
@@ -2966,6 +4034,7 @@ if optWorld != null || demo {
         enterWorld(Std.JSON.parse(FS.ReadFile(worldPath(found.id))));
     } else {
         if optSurv { newMode = "survival"; }
+        if optFfa { newMode = "ffa"; }
         createWorld(nm, optSeed != null ? optSeed : "42");
     }
 }
@@ -2993,6 +4062,7 @@ win.run((dt, events) => {
     else if mode == "loading" { frameLoading(); }
     else if mode == "play" { framePlay(dt, events); }
     else if mode == "pause" { framePause(events); }
+    else if mode == "fight" { frameFight(events); }
     else if mode == "inventory" { frameInventory(events); }
     else if mode == "settings" { frameSettings(events); }
     if quitGame { return false; }

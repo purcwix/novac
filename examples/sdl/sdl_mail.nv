@@ -1,0 +1,433 @@
+// Novac Mail - graphical email client (mail.nv logic + paint-style SDL GUI)
+//
+//   novac mail_gui.nv
+//
+// Gmail: turn on 2-Step Verification, create an App password and enable IMAP.
+// Keys: up/down move   Enter open   c compose   r reply   d delete (twice)
+//       u read/unread  s star       / search    g refresh  n/p page   Esc back
+// Compose: Tab next field, Ctrl+Enter send.
+
+let S = Std.SDL
+let W = 1100
+let H = 700
+let win = S.window("Novac Mail", W, H, { resizable: true, headless: Cli.flags["headless"] == true })
+try { win.logicalSize(W, H) } catch e { }
+win.textInput(true)
+
+// ── config ────────────────────────────────────────────────────────────────
+const env = Std.OS.env()
+let cfgPath = Std.FileSystem.HomeDir() + "/.novamail.json"
+let saved = {}
+if Std.FileSystem.Exists(cfgPath) {
+  try { saved = Std.JSON.parse(Std.FileSystem.ReadFile(cfgPath)) } catch e { saved = {} }
+}
+function pick(envKey, key, dflt) {
+  if env[envKey] { return env[envKey] }
+  if saved[key] { return saved[key] }
+  return dflt
+}
+let login = { user: pick("NOVAMAIL_USER", "username", ""), pass: pick("NOVAMAIL_PASS", "password", "") }
+let remember = false
+let imap = null
+let smtpCfg = null
+
+// ── state ─────────────────────────────────────────────────────────────────
+let screen = "login"      // login | mail | compose
+let focus = "user"
+let boxes = []
+let mailbox = "INBOX"
+let msgs = []
+let sel = -1
+let top = 0
+let page = 0
+let search = ""
+let open = null           // { m, p, lines, atts }
+let readTop = 0
+let draft = null          // { to, subject, body, quote, sender }
+let status = ""
+let confirmDel = false
+let job = null            // slow network call, run after "Working..." is on screen
+let jobShown = false
+let hits = []
+let mx = 0
+let my = 0
+let skipText = false
+const PAGE = 50
+const ROW = 44
+const ROWS = 14
+
+// ── helpers ───────────────────────────────────────────────────────────────
+function fit(s, px) {
+  let n = Std.int(px / 8)
+  s = ("" + s).replace("\n", " ").replace("\r", "")
+  if s.length > n { return s.slice(0, Std.Math.max(0, n - 2)) + ".." }
+  return s
+}
+function inRect(x, y, w, h) { return mx >= x and mx < x + w and my >= y and my < y + h }
+function box(x, y, w, h, c) { win.color(c); win.fillRect(x, y, w, h) }
+function label(x, y, s, c) { win.color(c); win.text(x, y, s) }
+function hit(x, y, w, h, fn, arg) { hits.push({ x: x, y: y, w: w, h: h, fn: fn, arg: arg }) }
+
+function button(x, y, w, text, fn, primary) {
+  let hov = inRect(x, y, w, 30)
+  box(x, y, w, 30, primary ? (hov ? "#0b57d0" : "#1a73e8") : (hov ? "#d3e3fd" : "#e8eaed"))
+  label(x + (w - text.length * 8) / 2, y + 7, text, primary ? "#ffffff" : "#202124")
+  hit(x, y, w, 30, fn, null)
+}
+
+function field(name, x, y, w, value) {
+  box(x, y, w, 30, "#ffffff")
+  win.color(focus == name ? "#1a73e8" : "#c4c7c5")
+  win.rect(x, y, w, 30)
+  let room = Std.int((w - 24) / 8)
+  let shown = value.length > room ? value.slice(value.length - room) : value
+  label(x + 8, y + 7, shown + (focus == name ? "|" : ""), "#202124")
+  hit(x, y, w, 30, setFocus, name)
+}
+function setFocus(name) { focus = name }
+
+function later(fn) { job = fn; jobShown = false; status = "Working..." }
+
+function wrap(text, cols) {
+  let res = []
+  each line of text.split("\n") {
+    while line.length > cols {
+      let cut = cols
+      while cut > 0 and line.slice(cut, cut + 1) != " " { cut-- }
+      if cut == 0 { cut = cols }
+      res.push(line.slice(0, cut))
+      line = line.slice(cut).trim()
+    }
+    res.push(line)
+  }
+  return res
+}
+
+function bodyText(p) {
+  let b = p.body
+  if b == null or b.trim() == "" {
+    b = p.htmlBody
+    if b != null { b = Std.Email.StripHtml(b) }
+  }
+  if b == null { return "" }
+  return b.replace("\r", "")
+}
+
+// ── mail actions ──────────────────────────────────────────────────────────
+function connect() {
+  let cfg = {
+    host: pick("NOVAMAIL_IMAP_HOST", "imapHost", "imap.gmail.com"),
+    port: Std.Number.parseInt(pick("NOVAMAIL_IMAP_PORT", "imapPort", "993")),
+    username: login.user, password: login.pass,
+    insecure: pick("NOVAMAIL_INSECURE", "insecure", "") != ""
+  }
+  smtpCfg = {
+    host: pick("NOVAMAIL_SMTP_HOST", "smtpHost", "smtp.gmail.com"),
+    port: Std.Number.parseInt(pick("NOVAMAIL_SMTP_PORT", "smtpPort", "465")),
+    username: login.user, password: login.pass, insecure: cfg.insecure
+  }
+  smtpCfg.tls = smtpCfg.port != 587
+  imap = Std.Email.IMAP(cfg)
+  boxes = imap.mailboxes()
+  refresh()
+  if remember {
+    Std.FileSystem.WriteFile(cfgPath, Std.JSON.stringify({ username: login.user, password: login.pass }, 2))
+  }
+  screen = "mail"
+  focus = ""
+}
+
+function refresh() {
+  let info = imap.select(mailbox)
+  if search != "" {
+    let wanted = {}
+    each u of imap.search(search) { wanted["" + u] = true }
+    msgs = []
+    each m of imap.list(300, 0) { if wanted["" + m.uid] { msgs.push(m) } }
+    status = msgs.length + " result(s) for '" + search + "'"
+  } else {
+    msgs = imap.list(PAGE, page * PAGE)
+    status = info.exists + " messages, " + info.unseen + " unread"
+  }
+  sel = -1
+  top = 0
+  open = null
+}
+
+function openMessage() {
+  let m = msgs[sel]
+  let p = Std.Email.ParseSMTP(imap.fetch(m.uid))
+  m.seen = true
+  let names = []
+  let atts = Std.Email.ExtractAttachments(p)
+  if atts != null { each a of atts { names.push(a.filename) } }
+  open = { m: m, p: p, subject: Std.Email.DecodeWords(p.subject), sender: Std.Email.DecodeWords(p.from),
+           atts: names.join(", "), lines: wrap(bodyText(p).trim(), 68) }
+  readTop = 0
+  status = ""
+}
+
+function selectRow(i) {
+  if i < 0 or i >= msgs.length { return null }
+  sel = i
+  confirmDel = false
+  if sel < top { top = sel }
+  if sel >= top + ROWS { top = sel - ROWS + 1 }
+  later(openMessage)
+}
+
+function compose(to, subject, quote, sender) {
+  draft = { to: to, subject: subject, body: "", quote: quote, sender: sender }
+  screen = "compose"
+  focus = to == "" ? "to" : "body"
+  status = ""
+  skipText = true
+}
+function newMail() { compose("", "", "", "") }
+function reply() {
+  if open == null { return null }
+  let p = open.p
+  let s = open.subject
+  compose(p.replyTo != "" ? p.replyTo : p.fromAddr, s.startsWith("Re:") ? s : "Re: " + s, bodyText(p), open.sender)
+}
+function discard() { screen = "mail"; focus = ""; status = "Draft discarded" }
+
+function send() {
+  if draft.to.trim() == "" { status = "Add a recipient first"; return null }
+  later(doSend)
+}
+function doSend() {
+  let text = draft.body
+  if draft.quote != "" {
+    let q = []
+    each l of draft.quote.split("\n") { q.push("> " + l) }
+    text = text + "\n\n" + draft.sender + " wrote:\n" + q.join("\n")
+  }
+  let r = Std.Email.SendSecure(smtpCfg, { "from": login.user, to: draft.to.split(",").map(s => s.trim()), subject: draft.subject, body: text })
+  if r.ok { screen = "mail"; focus = ""; status = "Sent to " + draft.to }
+  else { status = "Send failed: " + r.response }
+}
+
+function remove() {
+  if open == null { return null }
+  if !confirmDel { confirmDel = true; return null }
+  confirmDel = false
+  later(doDelete)
+}
+function doDelete() { imap.delete(open.m.uid); refresh() }
+function toggleRead() {
+  if sel < 0 { return null }
+  let m = msgs[sel]
+  if m.seen { imap.markUnread(m.uid) } else { imap.markRead(m.uid) }
+  m.seen = !m.seen
+}
+function toggleStar() {
+  if sel < 0 { return null }
+  let m = msgs[sel]
+  if m.flagged { imap.unstar(m.uid) } else { imap.star(m.uid) }
+  m.flagged = !m.flagged
+}
+function chooseBox(b) { mailbox = b; page = 0; search = ""; later(refresh) }
+function doSearch() { page = 0; later(refresh) }
+function reload() { later(refresh) }
+function older() { page++; later(refresh) }
+function newer() { if page > 0 { page--; later(refresh) } }
+function signIn() {
+  if login.user == "" or login.pass == "" { status = "Enter your address and app password"; return null }
+  later(connect)
+}
+function toggleRemember() { remember = !remember }
+
+// ── drawing ───────────────────────────────────────────────────────────────
+function drawLogin() {
+  box(350, 180, 400, 320, "#ffffff")
+  win.color("#1a73e8")
+  win.text(374, 204, "Novac Mail", { scale: 2 })
+  label(374, 254, "Email address", "#5f6368")
+  field("user", 374, 274, 352, login.user)
+  label(374, 318, "App password", "#5f6368")
+  field("pass", 374, 338, 352, "*".repeat(login.pass.length))
+  button(374, 386, 352, (remember ? "[x]" : "[ ]") + " Save password (plain text)", toggleRemember, false)
+  button(374, 432, 352, "Sign in", signIn, true)
+}
+
+function drawMail() {
+  box(0, 0, 160, H, "#eef1f6")
+  button(12, 12, 136, "Compose", newMail, true)
+  let y = 56
+  each b of boxes {
+    if y > H - 60 { break }
+    if b == mailbox { box(6, y, 148, 26, "#d3e3fd") }
+    else if inRect(6, y, 148, 26) { box(6, y, 148, 26, "#e1e5ea") }
+    label(14, y + 5, fit(b, 136), "#202124")
+    hit(6, y, 148, 26, chooseBox, b)
+    y += 28
+  }
+
+  field("search", 170, 12, 250, search)
+  button(426, 12, 64, "Search", doSearch, false)
+  for let i = top; i < msgs.length and i < top + ROWS; i++ {
+    let m = msgs[i]
+    let ry = 52 + (i - top) * ROW
+    box(160, ry, 340, ROW - 1, i == sel ? "#c2dbff" : (inRect(160, ry, 340, ROW) ? "#f1f3f4" : "#ffffff"))
+    if !m.seen { box(166, ry + 10, 6, 6, "#1a73e8") }
+    if m.flagged { label(480, ry + 4, "*", "#f29900") }
+    label(178, ry + 4, fit(m.from, 290), m.seen ? "#5f6368" : "#000000")
+    label(178, ry + 23, fit(m.subject == "" ? "(no subject)" : m.subject, 310), m.seen ? "#80868b" : "#202124")
+    hit(160, ry, 340, ROW, selectRow, i)
+  }
+  if msgs.length == 0 { label(260, 120, "No messages here", "#80868b") }
+  button(170, H - 40, 90, "Newer", newer, false)
+  button(268, H - 40, 90, "Older", older, false)
+  button(366, H - 40, 90, "Refresh", reload, false)
+
+  box(501, 0, W - 501, H - 24, "#ffffff")
+  if open == null { label(720, 320, "Pick a message to read", "#80868b"); return null }
+  button(516, 12, 90, "Reply", reply, true)
+  button(614, 12, 130, confirmDel ? "Confirm delete" : "Delete", remove, false)
+  button(752, 12, 130, open.m.seen ? "Mark unread" : "Mark read", toggleRead, false)
+  button(890, 12, 90, open.m.flagged ? "Unstar" : "Star", toggleStar, false)
+  label(516, 60, fit(open.subject, 560), "#000000")
+  label(516, 84, fit("From: " + open.sender, 560), "#5f6368")
+  label(516, 104, fit("Date: " + open.m.date, 560), "#5f6368")
+  if open.atts != "" { label(516, 124, fit("Attached: " + open.atts, 560), "#1a73e8") }
+  box(516, 148, 564, 1, "#dadce0")
+  for let i = readTop; i < open.lines.length and i < readTop + 28; i++ {
+    label(516, 158 + (i - readTop) * 18, open.lines[i], "#202124")
+  }
+}
+
+function drawCompose() {
+  box(100, 20, 900, 650, "#ffffff")
+  label(124, 36, "New message", "#000000")
+  label(124, 71, "To", "#5f6368")
+  field("to", 200, 64, 776, draft.to)
+  label(124, 111, "Subject", "#5f6368")
+  field("subject", 200, 104, 776, draft.subject)
+  box(124, 148, 852, 460, focus == "body" ? "#f8fbff" : "#f8f9fa")
+  hit(124, 148, 852, 460, setFocus, "body")
+  let lines = wrap(draft.body, 104)
+  let first = Std.Math.max(0, lines.length - 24)
+  for let i = first; i < lines.length; i++ {
+    let cursor = (focus == "body" and i == lines.length - 1) ? "|" : ""
+    label(132, 156 + (i - first) * 18, lines[i] + cursor, "#202124")
+  }
+  if draft.quote != "" { label(124, 612, "The original message will be quoted below yours.", "#80868b") }
+  button(124, 632, 100, "Send", send, true)
+  button(232, 632, 100, "Discard", discard, false)
+}
+
+function draw() {
+  hits = []
+  box(0, 0, W, H, "#e8eaed")
+  if screen == "login" { drawLogin() }
+  else if screen == "mail" { drawMail() }
+  else { drawCompose() }
+  box(screen == "mail" ? 501 : 0, H - 24, W, 24, "#e8eaed")
+  label(screen == "mail" ? 516 : 12, H - 20, fit(status, 560), "#3c4043")
+}
+
+// ── input ─────────────────────────────────────────────────────────────────
+function getValue() {
+  if focus == "user" { return login.user }
+  if focus == "pass" { return login.pass }
+  if focus == "search" { return search }
+  if focus == "to" { return draft.to }
+  if focus == "subject" { return draft.subject }
+  if focus == "body" { return draft.body }
+  return null
+}
+function setValue(v) {
+  if focus == "user" { login.user = v }
+  if focus == "pass" { login.pass = v }
+  if focus == "search" { search = v }
+  if focus == "to" { draft.to = v }
+  if focus == "subject" { draft.subject = v }
+  if focus == "body" { draft.body = v }
+}
+
+function scroll(d) {
+  if screen != "mail" { return null }
+  if mx > 500 and open != null { readTop = Std.Math.max(0, Std.Math.min(open.lines.length - 1, readTop + d)) }
+  else { top = Std.Math.max(0, Std.Math.min(msgs.length - 1, top + d)) }
+}
+
+function onKey(e) {
+  let k = e.key
+  let enter = k == "Return" or k == "Keypad Enter"
+  let v = getValue()
+  if k == "Backspace" and v != null {
+    if v.length > 0 { setValue(v.slice(0, v.length - 1)) }
+    return null
+  }
+  if screen == "login" {
+    if k == "Tab" { focus = focus == "user" ? "pass" : "user" }
+    if enter { signIn() }
+  } else if screen == "compose" {
+    if k == "Tab" { focus = focus == "to" ? "subject" : (focus == "subject" ? "body" : "to") }
+    if enter and e.ctrl { send() }
+    else if enter and focus == "body" { draft.body = draft.body + "\n" }
+    else if enter { focus = focus == "to" ? "subject" : "body" }
+    if k == "Escape" { discard() }
+  } else if focus == "search" {
+    if enter { focus = ""; doSearch() }
+    if k == "Escape" { focus = ""; search = ""; doSearch() }
+  } else {
+    if k == "Down" or k == "j" { selectRow(sel + 1) }
+    if k == "Up" or k == "k" { selectRow(sel - 1) }
+    if enter and sel >= 0 { later(openMessage) }
+    if k == "PageDown" { scroll(20) }
+    if k == "PageUp" { scroll(-20) }
+    if k == "c" { newMail() }
+    if k == "r" { reply() }
+    if k == "d" { remove() }
+    if k == "u" { toggleRead() }
+    if k == "s" { toggleStar() }
+    if k == "g" { reload() }
+    if k == "n" { older() }
+    if k == "p" { newer() }
+    if k == "/" { focus = "search"; skipText = true }
+    if k == "Escape" { open = null; sel = -1 }
+  }
+}
+
+// ── main loop ─────────────────────────────────────────────────────────────
+if login.user != "" and login.pass != "" { later(connect) }
+
+win.run((dt, events) => {
+  skipText = false
+  for let e of events {
+    if job != null { continue }
+    try {
+      if e.type == "mouse" { mx = e.x; my = e.y }
+      if e.type == "click" and e.down {
+        mx = e.x
+        my = e.y
+        focus = screen == "mail" ? "" : focus
+        // later hits are drawn on top, so search backwards
+        for let i = hits.length - 1; i >= 0; i-- {
+          let h = hits[i]
+          if inRect(h.x, h.y, h.w, h.h) { h.fn(h.arg); break }
+        }
+      }
+      if e.type == "wheel" { scroll((e.dy ?? 0) > 0 ? -3 : 3) }
+      if e.type == "key" and e.down { onKey(e) }
+      if e.type == "text" and !skipText {
+        let v = getValue()
+        if v != null { setValue(v + e.text) }
+      }
+    } catch err { status = "Error: " + err }
+  }
+
+  if job != null and jobShown {
+    let fn = job
+    job = null
+    status = ""
+    try { fn() } catch err { status = "Error: " + err }
+  }
+  draw()
+  jobShown = job != null
+  return true
+}, { fps: 30 })
+
+if imap != null { try { imap.close() } catch e { } }

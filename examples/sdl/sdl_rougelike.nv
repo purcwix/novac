@@ -1,0 +1,3329 @@
+// ============================================================================
+//  DEPTHS OF NOVAC  -  a turn-based roguelike for the Novac SDL kit
+//
+//    novac examples/kits/sdl_roguelike.nv
+//
+//  Descend ten floors, kill the Goblin King on floor 5, slay the Ancient Dragon
+//  on floor 10 and take the Amulet of Novac. Death is permanent.
+//  Press ? in game for the full key list.
+//
+//  Options:  --seed N     fixed dungeon seed
+//            --always     repaint every frame (try this if the window flickers)
+//            --dir PATH   where saves / scores go (default ~/.novac/depths)
+//  Testing:  --headless --frames N --shot out.bmp --keys "a,b,c" --autoplay TURNS
+// ============================================================================
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let ALWAYS = Cli.flags["always"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+let keysOpt = Cli.options["keys"];
+let autoplayOpt = Cli.options["autoplay"] != null ? Std.int(Cli.options["autoplay"]) : 0;
+let seedOpt = Cli.options["seed"] != null ? Std.int(Cli.options["seed"]) : 0;
+let saveDir = Cli.options["dir"] != null ? Cli.options["dir"] : Std.FileSystem.Join(Std.FileSystem.HomeDir(), ".novac", "depths");
+
+let TILE = 32;
+let VW = 24;
+let VH = 18;
+let MW = 64;
+let MH = 44;
+let WIN_W = 1056;
+let WIN_H = 720;
+let PX = 768;
+let LOG_Y = 576;
+let MAXDEPTH = 10;
+let PI = 3.14159265358979;
+
+let rng = Std.Random.createRng(seedOpt != 0 ? seedOpt : Std.int(S.ticks() * 7919 + Std.Date.now()) % 1000000007);
+
+function ri(a, b) { return rng.int(a, b); }
+function chance(p) { return rng.float() < p; }
+function pick(arr) { return arr[rng.int(0, arr.length - 1)]; }
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function dist2(x1, y1, x2, y2) { return (x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2); }
+function cheb(x1, y1, x2, y2) { return Std.Math.max(Std.Math.abs(x1 - x2), Std.Math.abs(y1 - y2)); }
+function cap(s) { return s.substring(0, 1).toUpperCase() + s.substring(1); }
+let uidCounter = 0;
+function nextUid() { uidCounter += 1; return uidCounter; }
+function has(list, name) {
+    for let f of list { if f == name { return true; } }
+    return false;
+}
+
+// --------------------------------------------------------------------------
+// Tiles
+// --------------------------------------------------------------------------
+let T_WALL = 0;
+let T_FLOOR = 1;
+let T_DOOR = 2;
+let T_ODOOR = 3;
+let T_DOWN = 4;
+let T_UP = 5;
+let T_WATER = 6;
+let T_FOUNT = 7;
+let T_ALTAR = 8;
+let T_CHEST = 9;
+let T_GRASS = 10;
+let T_RUBBLE = 11;
+let T_LAVA = 12;
+let T_OCHEST = 13;
+let TPASS = [false, true, true, true, true, true, true, false, false, false, true, true, true, true];
+let TOPAQ = [true, false, true, false, false, false, false, false, false, false, false, false, false, false];
+let TCOL = [[72, 76, 98], [62, 60, 72], [140, 96, 52], [104, 72, 42], [62, 60, 72], [62, 60, 72], [38, 82, 150], [62, 60, 72], [62, 60, 72], [62, 60, 72], [44, 84, 52], [84, 78, 68], [190, 64, 16], [62, 60, 72]];
+let TGLYPH = ["", "", "+", "'", ">", "<", "~", "{", "_", "=", "\"", ":", "~", "="];
+let TGCOL = [[0, 0, 0], [0, 0, 0], [220, 170, 90], [190, 140, 70], [255, 235, 120], [150, 200, 255], [120, 170, 240], [110, 190, 255], [230, 220, 150], [240, 190, 70], [90, 150, 90], [130, 124, 110], [255, 170, 50], [140, 120, 70]];
+
+// --------------------------------------------------------------------------
+// Monsters. f = flags
+// --------------------------------------------------------------------------
+let MON = {
+    rat:      { n: "rat", g: "r", c: [170, 130, 90], hp: 4, d: [1, 3], acc: 60, def: 0, spd: 100, xp: 3, lo: 1, hi: 3, f: ["nodoor"] },
+    bat:      { n: "bat", g: "B", c: [170, 140, 200], hp: 5, d: [1, 3], acc: 65, def: 1, spd: 150, xp: 4, lo: 1, hi: 4, f: ["erratic", "nodoor"] },
+    kobold:   { n: "kobold", g: "k", c: [230, 120, 70], hp: 7, d: [1, 4], acc: 65, def: 1, spd: 100, xp: 5, lo: 1, hi: 3, f: [] },
+    jackal:   { n: "jackal", g: "d", c: [210, 180, 110], hp: 6, d: [1, 4], acc: 70, def: 1, spd: 120, xp: 5, lo: 1, hi: 4, f: ["pack", "nodoor"] },
+    snake:    { n: "viper", g: "S", c: [90, 220, 90], hp: 8, d: [1, 3], acc: 75, def: 1, spd: 100, xp: 8, lo: 2, hi: 5, f: ["poison", "nodoor"] },
+    goblin:   { n: "goblin", g: "g", c: [110, 200, 80], hp: 12, d: [2, 6], acc: 70, def: 2, spd: 100, xp: 10, lo: 2, hi: 6, f: ["pack"] },
+    archer:   { n: "goblin archer", g: "a", c: [160, 220, 90], hp: 9, d: [2, 5], acc: 75, def: 1, spd: 100, xp: 12, lo: 3, hi: 7, f: ["ranged", "keepdist"], rng: 7, rdesc: "shoots an arrow" },
+    skeleton: { n: "skeleton", g: "s", c: [225, 225, 215], hp: 14, d: [2, 7], acc: 70, def: 3, spd: 100, xp: 14, lo: 3, hi: 7, f: [] },
+    imp:      { n: "thief imp", g: "i", c: [240, 80, 80], hp: 10, d: [1, 3], acc: 80, def: 3, spd: 130, xp: 15, lo: 3, hi: 8, f: ["thief"] },
+    orc:      { n: "orc", g: "o", c: [60, 150, 60], hp: 20, d: [3, 8], acc: 75, def: 3, spd: 100, xp: 20, lo: 4, hi: 8, f: ["pack"] },
+    spider:   { n: "giant spider", g: "X", c: [170, 90, 200], hp: 18, d: [2, 5], acc: 80, def: 3, spd: 120, xp: 25, lo: 5, hi: 9, f: ["poison", "nodoor"] },
+    shaman:   { n: "orc shaman", g: "p", c: [80, 220, 230], hp: 14, d: [1, 3], acc: 70, def: 2, spd: 100, xp: 25, lo: 5, hi: 9, f: ["ranged", "keepdist"], rng: 7, rdesc: "hurls a firebolt", magic: true },
+    ogre:     { n: "ogre", g: "O", c: [190, 170, 60], hp: 38, d: [6, 14], acc: 70, def: 3, spd: 90, xp: 45, lo: 6, hi: 10, f: [] },
+    wraith:   { n: "wraith", g: "W", c: [150, 170, 255], hp: 26, d: [3, 8], acc: 85, def: 5, spd: 110, xp: 55, lo: 7, hi: 10, f: ["drain"] },
+    troll:    { n: "troll", g: "T", c: [100, 190, 110], hp: 45, d: [5, 12], acc: 75, def: 4, spd: 100, xp: 60, lo: 7, hi: 10, f: ["regen"] },
+    elemental:{ n: "fire elemental", g: "E", c: [255, 150, 40], hp: 30, d: [4, 10], acc: 80, def: 4, spd: 110, xp: 70, lo: 8, hi: 10, f: ["fire", "nodoor"] },
+    darkmage: { n: "dark mage", g: "M", c: [230, 90, 220], hp: 24, d: [2, 4], acc: 80, def: 3, spd: 100, xp: 75, lo: 8, hi: 10, f: ["ranged", "keepdist"], rng: 8, rdesc: "casts lightning", magic: true },
+    golem:    { n: "stone golem", g: "G", c: [170, 170, 180], hp: 70, d: [8, 16], acc: 75, def: 8, spd: 70, xp: 90, lo: 9, hi: 10, f: ["nodoor"] },
+    king:     { n: "Goblin King", g: "K", c: [255, 215, 60], hp: 75, d: [4, 12], acc: 85, def: 5, spd: 100, xp: 150, lo: 99, hi: 99, f: ["boss", "summon"] },
+    dragon:   { n: "Ancient Dragon", g: "D", c: [255, 70, 50], hp: 170, d: [10, 24], acc: 90, def: 8, spd: 100, xp: 600, lo: 99, hi: 99, f: ["boss", "breath", "fire"], rng: 8, rdesc: "breathes fire" }
+};
+
+// --------------------------------------------------------------------------
+// Items. t = type
+// --------------------------------------------------------------------------
+let ITM = {
+    dagger:    { t: "weapon", n: "dagger", g: "/", c: [200, 200, 210], d: [1, 4], acc: 15, str: 6, cost: 80, depth: 1 },
+    shortsword:{ t: "weapon", n: "short sword", g: "/", c: [210, 210, 220], d: [2, 6], acc: 5, str: 9, cost: 100, depth: 1 },
+    sword:     { t: "weapon", n: "sword", g: "/", c: [225, 225, 235], d: [3, 8], acc: 0, str: 12, cost: 100, depth: 2 },
+    mace:      { t: "weapon", n: "mace", g: "/", c: [190, 170, 150], d: [3, 9], acc: -5, str: 13, cost: 100, depth: 3 },
+    axe:       { t: "weapon", n: "battle axe", g: "/", c: [210, 150, 120], d: [4, 10], acc: -5, str: 14, cost: 110, depth: 4 },
+    hammer:    { t: "weapon", n: "warhammer", g: "/", c: [170, 170, 190], d: [6, 14], acc: -10, str: 16, cost: 130, depth: 6 },
+    staff:     { t: "weapon", n: "quarterstaff", g: "/", c: [190, 150, 90], d: [1, 5], acc: 5, str: 6, cost: 100, depth: 1 },
+    bow:       { t: "weapon", n: "short bow", g: "}", c: [190, 150, 90], d: [1, 2], acc: 0, str: 8, cost: 100, depth: 2, bow: true },
+    arrow:     { t: "ammo", n: "arrow", g: "`", c: [200, 190, 160], d: [3, 7], depth: 1 },
+    leather:   { t: "armor", n: "leather armor", g: "[", c: [170, 120, 70], ac: 2, str: 6, depth: 1 },
+    robe:      { t: "armor", n: "mage robe", g: "[", c: [150, 110, 220], ac: 1, str: 4, depth: 1 },
+    studded:   { t: "armor", n: "studded leather", g: "[", c: [190, 150, 90], ac: 3, str: 10, depth: 2 },
+    chain:     { t: "armor", n: "chain mail", g: "[", c: [190, 190, 200], ac: 5, str: 12, depth: 4 },
+    plate:     { t: "armor", n: "plate armor", g: "[", c: [225, 225, 240], ac: 8, str: 15, depth: 7 },
+    buckler:   { t: "shield", n: "buckler", g: ")", c: [190, 160, 100], ac: 1, str: 6, depth: 1 },
+    shield:    { t: "shield", n: "kite shield", g: ")", c: [200, 200, 215], ac: 2, str: 11, depth: 3 },
+    tower:     { t: "shield", n: "tower shield", g: ")", c: [230, 230, 245], ac: 4, str: 15, depth: 6 },
+    ration:    { t: "food", n: "food ration", g: "%", c: [210, 150, 90], food: 900, depth: 1 },
+    bread:     { t: "food", n: "bread", g: "%", c: [230, 200, 130], food: 450, depth: 1 },
+    healing:   { t: "potion", n: "healing", g: "!", c: [255, 90, 120], depth: 1, w: 30 },
+    energy:    { t: "potion", n: "energy", g: "!", c: [90, 160, 255], depth: 1, w: 14 },
+    strength:  { t: "potion", n: "strength", g: "!", c: [255, 180, 60], depth: 3, w: 5 },
+    speed:     { t: "potion", n: "speed", g: "!", c: [255, 255, 120], depth: 2, w: 12 },
+    telepathy: { t: "potion", n: "telepathy", g: "!", c: [200, 120, 255], depth: 1, w: 12 },
+    descent:   { t: "potion", n: "descent", g: "!", c: [120, 120, 140], depth: 2, w: 8 },
+    poison:    { t: "potion", n: "poison", g: "!", c: [110, 220, 90], depth: 1, w: 12, bad: true },
+    confusion: { t: "potion", n: "confusion", g: "!", c: [230, 130, 230], depth: 1, w: 10, bad: true },
+    blindness: { t: "potion", n: "blindness", g: "!", c: [70, 70, 90], depth: 2, w: 8, bad: true },
+    fire:      { t: "potion", n: "fire", g: "!", c: [255, 120, 40], depth: 3, w: 8, bad: true },
+    teleport:  { t: "scroll", n: "teleportation", g: "?", c: [240, 240, 200], depth: 1, w: 20 },
+    mapping:   { t: "scroll", n: "magic mapping", g: "?", c: [240, 240, 200], depth: 1, w: 18 },
+    enchantw:  { t: "scroll", n: "enchant weapon", g: "?", c: [240, 240, 200], depth: 1, w: 16 },
+    enchanta:  { t: "scroll", n: "enchant armor", g: "?", c: [240, 240, 200], depth: 1, w: 16 },
+    identify:  { t: "scroll", n: "identify", g: "?", c: [240, 240, 200], depth: 1, w: 16 },
+    fireball:  { t: "scroll", n: "fireball", g: "?", c: [240, 240, 200], depth: 3, w: 10 },
+    fear:      { t: "scroll", n: "fear", g: "?", c: [240, 240, 200], depth: 2, w: 10 },
+    summon:    { t: "scroll", n: "summon monsters", g: "?", c: [240, 240, 200], depth: 2, w: 7, bad: true },
+    wfire:     { t: "wand", n: "firebolt", g: "-", c: [255, 140, 60], depth: 2, w: 10, ch: [3, 6] },
+    wfrost:    { t: "wand", n: "frost", g: "-", c: [140, 210, 255], depth: 2, w: 10, ch: [3, 6] },
+    wlight:    { t: "wand", n: "lightning", g: "-", c: [255, 255, 140], depth: 3, w: 8, ch: [3, 5] },
+    wsleep:    { t: "wand", n: "sleep", g: "-", c: [170, 170, 230], depth: 2, w: 8, ch: [3, 6] },
+    wtele:     { t: "wand", n: "teleport other", g: "-", c: [200, 160, 255], depth: 3, w: 6, ch: [2, 4] },
+    rprot:     { t: "ring", n: "protection", g: "=", c: [255, 215, 100], depth: 2, w: 10 },
+    rregen:    { t: "ring", n: "regeneration", g: "=", c: [255, 215, 100], depth: 2, w: 10 },
+    rstr:      { t: "ring", n: "strength", g: "=", c: [255, 215, 100], depth: 3, w: 8 },
+    rsight:    { t: "ring", n: "sight", g: "=", c: [255, 215, 100], depth: 2, w: 8 },
+    rdex:      { t: "ring", n: "dexterity", g: "=", c: [255, 215, 100], depth: 3, w: 8 },
+    amulet:    { t: "amulet", n: "Amulet of Novac", g: "\"", c: [255, 230, 90], depth: 99, w: 0 }
+};
+
+let POTIONS = [];
+let SCROLLS = [];
+let WANDS = [];
+let RINGS = [];
+for let k of ITM.keys() {
+    let t = ITM[k].t;
+    if t == "potion" { POTIONS.push(k); }
+    if t == "scroll" { SCROLLS.push(k); }
+    if t == "wand" { WANDS.push(k); }
+    if t == "ring" { RINGS.push(k); }
+}
+
+let POTCOL = ["ruby", "amber", "murky", "fizzy", "violet", "teal", "milky", "golden", "inky", "smoky", "pink", "green"];
+let WANDMAT = ["oak", "ebony", "bone", "iron", "silver", "copper", "glass", "ivory"];
+let GEMS = ["jade", "opal", "onyx", "topaz", "garnet", "pearl", "quartz", "amber"];
+let SYL = ["zel", "gor", "mak", "thu", "rin", "vex", "ul", "oba", "kra", "syn", "mor", "dul", "fen", "xa"];
+
+// classes and abilities
+let CLS = {
+    warrior: { n: "Warrior", hp: 44, mp: 10, str: 15, dex: 10, int: 8, c: [255, 120, 90], desc: "Tough and strong. Power Strike, Whirlwind, Battle Cry, Second Wind.", kit: ["sword", "leather", "buckler", "ration", "ration", "healing"] },
+    rogue: { n: "Rogue", hp: 32, mp: 14, str: 11, dex: 16, int: 10, c: [120, 230, 140], desc: "Fast and deadly. Sneak attacks, bow, Shadow Step, Poison Blade, Smoke Bomb.", kit: ["dagger", "bow", "arrow", "leather", "ration", "speed"] },
+    mage: { n: "Mage", hp: 24, mp: 32, str: 8, dex: 10, int: 17, c: [150, 160, 255], desc: "Fragile caster. Firebolt, Blink, Frost Nova, Heal, Lightning, Meteor.", kit: ["staff", "robe", "ration", "energy", "teleport"] }
+};
+let ABIL = [
+    { id: "power", cls: "warrior", n: "Power Strike", lvl: 1, cost: 4, tg: "adj", d: "Melee hit for double damage." },
+    { id: "whirl", cls: "warrior", n: "Whirlwind", lvl: 3, cost: 6, tg: "none", d: "Strike every adjacent enemy." },
+    { id: "cry", cls: "warrior", n: "Battle Cry", lvl: 5, cost: 8, tg: "none", d: "Nearby enemies flee in terror." },
+    { id: "wind", cls: "warrior", n: "Second Wind", lvl: 7, cost: 10, tg: "none", d: "Heal 35% of your max HP." },
+    { id: "step", cls: "rogue", n: "Shadow Step", lvl: 1, cost: 4, tg: "cell", rng: 5, d: "Teleport a few tiles in sight." },
+    { id: "pblade", cls: "rogue", n: "Poison Blade", lvl: 3, cost: 6, tg: "none", d: "Your next 6 attacks poison." },
+    { id: "smoke", cls: "rogue", n: "Smoke Bomb", lvl: 5, cost: 8, tg: "none", d: "Blind enemies around you." },
+    { id: "assass", cls: "rogue", n: "Assassinate", lvl: 7, cost: 10, tg: "mon", rng: 6, d: "Thrown dagger, triple damage." },
+    { id: "fbolt", cls: "mage", n: "Firebolt", lvl: 1, cost: 3, tg: "mon", rng: 9, d: "A bolt of fire." },
+    { id: "blink", cls: "mage", n: "Blink", lvl: 2, cost: 4, tg: "cell", rng: 7, d: "Teleport to a tile in sight." },
+    { id: "nova", cls: "mage", n: "Frost Nova", lvl: 3, cost: 6, tg: "none", d: "Damage and slow all near you." },
+    { id: "heal", cls: "mage", n: "Heal", lvl: 4, cost: 8, tg: "none", d: "Restore 40% of your max HP." },
+    { id: "chain", cls: "mage", n: "Lightning", lvl: 5, cost: 7, tg: "mon", rng: 8, d: "Lightning that arcs between foes." },
+    { id: "meteor", cls: "mage", n: "Meteor", lvl: 8, cost: 15, tg: "cell", rng: 8, d: "Huge explosion at a target tile." }
+];
+
+// --------------------------------------------------------------------------
+// Level state
+// --------------------------------------------------------------------------
+let tiles = [];
+let explored = [];
+let visible = [];
+let traps = {};
+let lights = [];
+let mons = [];
+let floorItems = [];
+let rooms = [];
+let levels = {};
+let depth = 1;
+let distMap = [];
+let distValid = false;
+
+function idx(x, y) { return y * MW + x; }
+function inb(x, y) { return x >= 0 && y >= 0 && x < MW && y < MH; }
+function tileAt(x, y) { if !inb(x, y) { return 0; } return tiles[y * MW + x]; }
+function passable(x, y) { return TPASS[tileAt(x, y)]; }
+function opaque(x, y) { return TOPAQ[tileAt(x, y)]; }
+function setTile(x, y, t) { if inb(x, y) { tiles[y * MW + x] = t; } }
+function isVis(x, y) { return inb(x, y) && visible[y * MW + x]; }
+
+function bfsDist(sx, sy, limit) {
+    let d = Std.Array.fill(MW * MH, -1);
+    let qx = [sx];
+    let qy = [sy];
+    d[sy * MW + sx] = 0;
+    let qi = 0;
+    let dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+    while qi < qx.length {
+        let x = qx[qi];
+        let y = qy[qi];
+        qi++;
+        let cd = d[y * MW + x];
+        if cd >= limit { continue; }
+        for let dr of dirs {
+            let nx = x + dr[0];
+            let ny = y + dr[1];
+            if inb(nx, ny) && d[ny * MW + nx] < 0 && TPASS[tiles[ny * MW + nx]] {
+                d[ny * MW + nx] = cd + 1;
+                qx.push(nx);
+                qy.push(ny);
+            }
+        }
+    }
+    return d;
+}
+
+// --------------------------------------------------------------------------
+// Dungeon generation
+// --------------------------------------------------------------------------
+function carveH(x1, x2, y) {
+    let a = Std.Math.min(x1, x2);
+    let b = Std.Math.max(x1, x2);
+    for let x = a; x <= b; x++ { if tileAt(x, y) == T_WALL { setTile(x, y, T_FLOOR); } }
+}
+function carveV(y1, y2, x) {
+    let a = Std.Math.min(y1, y2);
+    let b = Std.Math.max(y1, y2);
+    for let y = a; y <= b; y++ { if tileAt(x, y) == T_WALL { setTile(x, y, T_FLOOR); } }
+}
+function connectRooms(a, b) {
+    let ax = a.x + Std.int(a.w / 2);
+    let ay = a.y + Std.int(a.h / 2);
+    let bx = b.x + Std.int(b.w / 2);
+    let by = b.y + Std.int(b.h / 2);
+    if chance(0.5) {
+        carveH(ax, bx, ay);
+        carveV(ay, by, bx);
+    } else {
+        carveV(ay, by, ax);
+        carveH(ax, bx, by);
+    }
+}
+
+function genRooms() {
+    tiles = Std.Array.fill(MW * MH, T_WALL);
+    rooms = [];
+    for let tries = 0; tries < 90 && rooms.length < 12; tries++ {
+        let w = ri(4, 11);
+        let h = ri(4, 7);
+        let x = ri(2, MW - w - 3);
+        let y = ri(2, MH - h - 3);
+        let ok = true;
+        for let r of rooms {
+            if x < r.x + r.w + 2 && x + w + 2 > r.x && y < r.y + r.h + 2 && y + h + 2 > r.y { ok = false; break; }
+        }
+        if ok {
+            rooms.push({ x: x, y: y, w: w, h: h });
+            for let yy = y; yy < y + h; yy++ {
+                for let xx = x; xx < x + w; xx++ { setTile(xx, yy, T_FLOOR); }
+            }
+        }
+    }
+    for let i = 1; i < rooms.length; i++ { connectRooms(rooms[i - 1], rooms[i]); }
+    for let i = 0; i < 3; i++ { connectRooms(pick(rooms), pick(rooms)); }
+    // doors in corridor mouths
+    for let r of rooms {
+        for let x = r.x; x < r.x + r.w; x++ {
+            tryDoor(x, r.y - 1, 1, 0);
+            tryDoor(x, r.y + r.h, 1, 0);
+        }
+        for let y = r.y; y < r.y + r.h; y++ {
+            tryDoor(r.x - 1, y, 0, 1);
+            tryDoor(r.x + r.w, y, 0, 1);
+        }
+    }
+}
+
+function tryDoor(x, y, ax, ay) {
+    if tileAt(x, y) == T_FLOOR && tileAt(x - ax, y - ay) == T_WALL && tileAt(x + ax, y + ay) == T_WALL && chance(0.55) {
+        setTile(x, y, T_DOOR);
+    }
+}
+
+function genCave() {
+    tiles = Std.Array.fill(MW * MH, T_WALL);
+    for let y = 2; y < MH - 2; y++ {
+        for let x = 2; x < MW - 2; x++ { if chance(0.55) { tiles[y * MW + x] = T_FLOOR; } }
+    }
+    for let pass = 0; pass < 4; pass++ {
+        let nt = Std.Array.fill(MW * MH, T_WALL);
+        for let y = 2; y < MH - 2; y++ {
+            for let x = 2; x < MW - 2; x++ {
+                let walls = 0;
+                for let dy = -1; dy <= 1; dy++ {
+                    for let dx = -1; dx <= 1; dx++ { if tiles[(y + dy) * MW + x + dx] == T_WALL { walls++; } }
+                }
+                nt[y * MW + x] = walls >= 5 ? T_WALL : T_FLOOR;
+            }
+        }
+        tiles = nt;
+    }
+    // keep only the largest connected region
+    let label = Std.Array.fill(MW * MH, 0);
+    let best = 0;
+    let bestN = 0;
+    let cur = 0;
+    for let i = 0; i < MW * MH; i++ {
+        if tiles[i] == T_FLOOR && label[i] == 0 {
+            cur++;
+            let stack = [i];
+            label[i] = cur;
+            let n = 0;
+            while stack.length > 0 {
+                let c = stack.pop();
+                n++;
+                let cx = c % MW;
+                let cy = Std.int(c / MW);
+                let nb = [c + 1, c - 1, c + MW, c - MW];
+                for let q of nb {
+                    if q >= 0 && q < MW * MH && tiles[q] == T_FLOOR && label[q] == 0 { label[q] = cur; stack.push(q); }
+                }
+            }
+            if n > bestN { bestN = n; best = cur; }
+        }
+    }
+    for let i = 0; i < MW * MH; i++ { if tiles[i] == T_FLOOR && label[i] != best { tiles[i] = T_WALL; } }
+    rooms = [];
+    // treat a few open areas as pseudo rooms so features can be placed
+    for let k = 0; k < 10; k++ {
+        let c = randomFloor();
+        rooms.push({ x: c[0] - 1, y: c[1] - 1, w: 3, h: 3 });
+    }
+}
+
+function randomFloor() {
+    for let t = 0; t < 400; t++ {
+        let x = ri(1, MW - 2);
+        let y = ri(1, MH - 2);
+        if tileAt(x, y) == T_FLOOR && !monAt(x, y) { return [x, y]; }
+    }
+    return [1, 1];
+}
+
+function blob(cx, cy, r, t) {
+    for let y = cy - r; y <= cy + r; y++ {
+        for let x = cx - r; x <= cx + r; x++ {
+            if tileAt(x, y) == T_FLOOR && dist2(x, y, cx, cy) <= r * r + ri(-1, 2) { setTile(x, y, t); }
+        }
+    }
+}
+
+function genLevel(dp, cameFrom) {
+    // cameFrom: "down" arrives on up stairs, "up" arrives on down stairs
+    if dp == 3 || dp == 7 { genCave(); } else { genRooms(); }
+    mons = [];
+    floorItems = [];
+    traps = {};
+    lights = [];
+    // stairs: up stairs in the first spot, down stairs at the far end
+    let start = rooms.length > 0 && dp != 3 && dp != 7 ? [rooms[0].x + Std.int(rooms[0].w / 2), rooms[0].y + Std.int(rooms[0].h / 2)] : randomFloor();
+    let d = bfsDist(start[0], start[1], 999);
+    let far = start;
+    let fd = 0;
+    for let i = 0; i < MW * MH; i++ { if d[i] > fd && tiles[i] == T_FLOOR { fd = d[i]; far = [i % MW, Std.int(i / MW)]; } }
+    setTile(start[0], start[1], T_UP);
+    if dp < MAXDEPTH { setTile(far[0], far[1], T_DOWN); }
+    upPos = start;
+    downPos = far;
+    // scenery
+    for let i = 0; i < ri(1, 3); i++ { let c = randomFloor(); blob(c[0], c[1], ri(2, 3), T_WATER); }
+    for let i = 0; i < ri(2, 4); i++ { let c = randomFloor(); blob(c[0], c[1], ri(2, 4), T_GRASS); }
+    if dp >= 8 { for let i = 0; i < 2; i++ { let c = randomFloor(); blob(c[0], c[1], 2, T_LAVA); } }
+    for let i = 0; i < 12; i++ { let c = randomFloor(); setTile(c[0], c[1], T_RUBBLE); }
+    if chance(0.5) { let c = randomFloor(); setTile(c[0], c[1], T_FOUNT); }
+    if dp >= 2 && chance(0.3) { let c = randomFloor(); setTile(c[0], c[1], T_ALTAR); }
+    for let i = 0; i < ri(1, 2); i++ { let c = randomFloor(); setTile(c[0], c[1], T_CHEST); }
+    // torches on walls next to floor
+    for let i = 0; i < 40 && lights.length < 10; i++ {
+        let x = ri(1, MW - 2);
+        let y = ri(1, MH - 2);
+        if tileAt(x, y) == T_WALL && tileAt(x, y + 1) == T_FLOOR { lights.push([x, y]); }
+    }
+    // traps
+    let kinds = ["dart", "pit", "fire", "tele", "alarm", "gas"];
+    for let i = 0; i < 3 + Std.int(dp / 2); i++ {
+        let c = randomFloor();
+        if tileAt(c[0], c[1]) == T_FLOOR { traps[c[0] + "," + c[1]] = { k: pick(kinds), known: false }; }
+    }
+    populate(dp);
+    scatterItems(dp);
+}
+
+function populate(dp) {
+    let n = 6 + dp + ri(0, 3);
+    for let i = 0; i < n; i++ {
+        let c = randomFloor();
+        if dist2(c[0], c[1], upPos[0], upPos[1]) < 64 { continue; }
+        let id = pickMonster(dp);
+        spawnMon(id, c[0], c[1], true);
+        if has(MON[id].f, "pack") {
+            for let k = 0; k < ri(1, 3); k++ {
+                let p = freeNear(c[0], c[1]);
+                if p != null { spawnMon(id, p[0], p[1], true); }
+            }
+        }
+    }
+    if dp == 5 {
+        let p = freeNear(downPos[0], downPos[1]);
+        if p != null { spawnMon("king", p[0], p[1], false); }
+        for let k = 0; k < 3; k++ {
+            let q = freeNear(downPos[0], downPos[1]);
+            if q != null { spawnMon("goblin", q[0], q[1], false); }
+        }
+    }
+    if dp == MAXDEPTH {
+        let p = freeNear(downPos[0], downPos[1]);
+        if p != null { spawnMon("dragon", p[0], p[1], false); }
+    }
+}
+
+function pickMonster(dp) {
+    let pool = [];
+    for let k of MON.keys() {
+        let m = MON[k];
+        if dp >= m.lo && dp <= m.hi {
+            let w = 1 + Std.Math.min(3, dp - m.lo);
+            for let i = 0; i < w; i++ { pool.push(k); }
+        }
+    }
+    if pool.length == 0 { return "rat"; }
+    return pick(pool);
+}
+
+function freeNear(x, y) {
+    for let r = 1; r < 6; r++ {
+        for let t = 0; t < 14; t++ {
+            let nx = x + ri(-r, r);
+            let ny = y + ri(-r, r);
+            if inb(nx, ny) && TPASS[tileAt(nx, ny)] && tileAt(nx, ny) != T_LAVA && tileAt(nx, ny) != T_DOWN && tileAt(nx, ny) != T_UP && !monAt(nx, ny) && !(nx == px && ny == py) {
+                return [nx, ny];
+            }
+        }
+    }
+    return null;
+}
+
+function spawnMon(id, x, y, asleep) {
+    let d = MON[id];
+    let hpv = d.hp + (d.f.length >= 0 && has(d.f, "boss") ? 0 : Std.int(depth / 3));
+    let m = { uid: nextUid(), id: id, x: x, y: y, hp: hpv, maxhp: hpv, energy: ri(0, 99), st: {}, asleep: asleep && chance(0.7), alert: 0, lx: x, ly: y, cd: 0, loot: 0, fled: false };
+    mons.push(m);
+    return m;
+}
+
+function monAt(x, y) {
+    for let m of mons { if m.x == x && m.y == y { return m; } }
+    return null;
+}
+
+function scatterItems(dp) {
+    let n = 4 + ri(0, 3);
+    for let i = 0; i < n; i++ {
+        let c = randomFloor();
+        floorItems.push({ x: c[0], y: c[1], it: randomItem(dp) });
+    }
+    for let i = 0; i < ri(3, 6); i++ {
+        let c = randomFloor();
+        floorItems.push({ x: c[0], y: c[1], it: { id: "coins", n: ri(5, 15) * dp + ri(0, 10) } });
+    }
+    if dp % 2 == 0 || dp == 1 {
+        let c = randomFloor();
+        floorItems.push({ x: c[0], y: c[1], it: { id: pick(["ration", "bread"]), n: 1 } });
+    }
+    if dp <= 3 {
+        let c = randomFloor();
+        floorItems.push({ x: c[0], y: c[1], it: { id: "healing", n: 1 } });
+    }
+}
+
+function randomItem(dp) {
+    let roll = rng.float();
+    let id = "dagger";
+    if roll < 0.32 {
+        id = weighted(["healing", "energy", "strength", "speed", "telepathy", "descent", "poison", "confusion", "blindness", "fire"], dp);
+    } else if roll < 0.58 {
+        id = weighted(["teleport", "mapping", "enchantw", "enchanta", "identify", "fireball", "fear", "summon"], dp);
+    } else if roll < 0.70 {
+        id = weighted(["wfire", "wfrost", "wlight", "wsleep", "wtele"], dp);
+    } else if roll < 0.78 {
+        id = weighted(["rprot", "rregen", "rstr", "rsight", "rdex"], dp);
+    } else if roll < 0.88 {
+        id = weighted(["dagger", "shortsword", "sword", "mace", "axe", "hammer", "staff", "bow"], dp);
+    } else if roll < 0.96 {
+        id = weighted(["leather", "studded", "chain", "plate", "buckler", "shield", "tower", "robe"], dp);
+    } else {
+        id = "arrow";
+    }
+    return makeItem(id, dp);
+}
+
+function weighted(ids, dp) {
+    let pool = [];
+    for let id of ids {
+        let d = ITM[id];
+        if d.depth <= dp + 1 {
+            let w = d.w != null ? d.w : 10;
+            for let i = 0; i < Std.Math.max(1, Std.int(w / 4)); i++ { pool.push(id); }
+        }
+    }
+    if pool.length == 0 { return ids[0]; }
+    return pick(pool);
+}
+
+function makeItem(id, dp) {
+    let d = ITM[id];
+    let it = { uid: nextUid(), id: id, n: 1, ench: 0, ch: 0, iden: false };
+    if d.t == "weapon" || d.t == "armor" || d.t == "shield" {
+        if chance(0.22) { it.ench = ri(1, 1 + Std.int(dp / 3)); }
+        else if chance(0.15) { it.ench = -ri(1, 2); }
+    }
+    if d.t == "ring" { it.ench = chance(0.2) ? -ri(1, 2) : ri(1, 1 + Std.int(dp / 4)); }
+    if d.t == "wand" { it.ch = ri(d.ch[0], d.ch[1]); }
+    if id == "arrow" { it.n = ri(5, 14); }
+    return it;
+}
+
+// --------------------------------------------------------------------------
+// Field of view (recursive shadowcasting)
+// --------------------------------------------------------------------------
+let OCT = [[1, 0, 0, -1, -1, 0, 0, 1], [0, 1, -1, 0, 0, -1, 1, 0], [0, 1, 1, 0, 0, -1, -1, 0], [1, 0, 0, 1, -1, 0, 0, -1]];
+
+function castLight(cx, cy, row, startS, endS, radius, xx, xy, yx, yy) {
+    if startS < endS { return; }
+    let r2 = radius * radius;
+    let newStart = 0;
+    for let j = row; j <= radius; j++ {
+        let dx = -j - 1;
+        let dy = -j;
+        let blocked = false;
+        while dx <= 0 {
+            dx += 1;
+            let X = cx + dx * xx + dy * xy;
+            let Y = cy + dx * yx + dy * yy;
+            let lSlope = (dx - 0.5) / (dy + 0.5);
+            let rSlope = (dx + 0.5) / (dy - 0.5);
+            if startS < rSlope { continue; }
+            if endS > lSlope { break; }
+            if dx * dx + dy * dy < r2 && inb(X, Y) { visible[Y * MW + X] = true; }
+            if blocked {
+                if opaque(X, Y) {
+                    newStart = rSlope;
+                    continue;
+                } else {
+                    blocked = false;
+                    startS = newStart;
+                }
+            } else if opaque(X, Y) && j < radius {
+                blocked = true;
+                castLight(cx, cy, j + 1, startS, lSlope, radius, xx, xy, yx, yy);
+                newStart = rSlope;
+            }
+        }
+        if blocked { break; }
+    }
+}
+
+function computeFov(ox, oy, radius) {
+    visible = Std.Array.fill(MW * MH, false);
+    visible[oy * MW + ox] = true;
+    for let o = 0; o < 8; o++ {
+        castLight(ox, oy, 1, 1.0, 0.0, radius, OCT[0][o], OCT[1][o], OCT[2][o], OCT[3][o]);
+    }
+    for let i = 0; i < MW * MH; i++ { if visible[i] { explored[i] = true; } }
+}
+
+// straight line between two cells (Bresenham), excluding the start
+function lineCells(x0, y0, x1, y1) {
+    let out = [];
+    let dx = Std.Math.abs(x1 - x0);
+    let dy = Std.Math.abs(y1 - y0);
+    let sx = x0 < x1 ? 1 : -1;
+    let sy = y0 < y1 ? 1 : -1;
+    let err = dx - dy;
+    let x = x0;
+    let y = y0;
+    let guard = 0;
+    while !(x == x1 && y == y1) && guard < 200 {
+        guard++;
+        let e2 = 2 * err;
+        if e2 > -dy { err -= dy; x += sx; }
+        if e2 < dx { err += dx; y += sy; }
+        out.push([x, y]);
+    }
+    return out;
+}
+
+let px = 0;
+let py = 0;
+let upPos = [0, 0];
+let downPos = [0, 0];
+
+// ============================================================================
+//  GAME STATE
+// ============================================================================
+let p = null;
+let known = {};
+let APP = {};
+let turn = 0;
+let msgs = [];
+let fx = [];
+let state = "title";
+let dirty = true;
+let autoPath = [];
+let autoKind = "";
+let resting = 0;
+let seenMons = {};
+let finalMsg = "";
+let shake = 0;
+let flash = 0;
+let flashCol = [255, 0, 0];
+
+let CW = [232, 232, 236];
+let CR = [255, 110, 110];
+let CG = [130, 235, 130];
+let CY = [255, 225, 110];
+let CB = [140, 185, 255];
+let CP = [225, 150, 255];
+let CD = [150, 152, 165];
+
+function msg(text, col) {
+    msgs.push({ s: text, c: col != null ? col : CW, t: turn });
+    if msgs.length > 300 { msgs.shift(); }
+    dirty = true;
+}
+
+function beep(f, ms) {
+    if !headless { S.beep(f, ms); }
+}
+
+function addText(x, y, s, col) { fx.push({ k: "text", x: x, y: y, s: s, c: col, t: 0.9 }); dirty = true; }
+function addFlash(x, y, col) { fx.push({ k: "flash", x: x, y: y, c: col, t: 0.25 }); dirty = true; }
+function addBolt(cells, col) { fx.push({ k: "bolt", cells: cells, c: col, t: 0.22 }); dirty = true; }
+
+// ---------------------------------------------------------------------------
+// Item naming
+// ---------------------------------------------------------------------------
+function itemName(it) {
+    if it.id == "coins" { return it.n + " gold coins"; }
+    let d = ITM[it.id];
+    let cnt = it.n > 1 ? it.n + " " : "";
+    if d.t == "potion" {
+        if known[it.id] { return cnt + (it.n > 1 ? "potions of " : "potion of ") + d.n; }
+        return cnt + APP[it.id] + (it.n > 1 ? " potions" : " potion");
+    }
+    if d.t == "scroll" {
+        if known[it.id] { return cnt + (it.n > 1 ? "scrolls of " : "scroll of ") + d.n; }
+        return cnt + (it.n > 1 ? "scrolls" : "scroll") + " \"" + APP[it.id] + "\"";
+    }
+    if d.t == "wand" {
+        let ch = it.iden || known[it.id] ? " [" + it.ch + "]" : "";
+        if known[it.id] { return "wand of " + d.n + ch; }
+        return APP[it.id] + " wand";
+    }
+    if d.t == "ring" {
+        if known[it.id] { return "ring of " + d.n + (it.ench >= 0 ? " +" : " ") + it.ench; }
+        return APP[it.id] + " ring";
+    }
+    if d.t == "weapon" || d.t == "armor" || d.t == "shield" {
+        let e = it.iden && it.ench != 0 ? (it.ench > 0 ? "+" : "") + it.ench + " " : "";
+        return e + d.n;
+    }
+    if d.t == "ammo" || d.t == "food" { return cnt + d.n + (it.n > 1 ? "s" : ""); }
+    return d.n;
+}
+
+function identifyItem(it) {
+    let d = ITM[it.id];
+    if d.t == "potion" || d.t == "scroll" || d.t == "wand" || d.t == "ring" { known[it.id] = true; }
+    it.iden = true;
+}
+
+function itemColor(it) {
+    if it.id == "coins" { return [255, 215, 60]; }
+    return ITM[it.id].c;
+}
+
+// ---------------------------------------------------------------------------
+// Player stats
+// ---------------------------------------------------------------------------
+function ringBonus(id) {
+    let r = p.eq.ring;
+    if r != null && r.id == id { return r.ench; }
+    return 0;
+}
+function pStr() { return p.str + ringBonus("rstr"); }
+function pDex() { return p.dex + ringBonus("rdex"); }
+function strPenalty(it) {
+    if it == null { return 0; }
+    return Std.Math.max(0, ITM[it.id].str - pStr());
+}
+function armorValue() {
+    let a = 0;
+    if p.eq.armor != null { a += ITM[p.eq.armor.id].ac + p.eq.armor.ench - strPenalty(p.eq.armor); }
+    if p.eq.shield != null { a += ITM[p.eq.shield.id].ac + p.eq.shield.ench - strPenalty(p.eq.shield); }
+    a += ringBonus("rprot");
+    if p.st.ward != null { a += 3; }
+    return Std.Math.max(0, a);
+}
+function weaponDef() {
+    if p.eq.weapon != null { return ITM[p.eq.weapon.id]; }
+    return { d: [1, 3], acc: 0, cost: 100, n: "fists" };
+}
+function playerAcc() {
+    let w = p.eq.weapon;
+    let a = 70 + pDex() * 2 + p.lvl * 2 + weaponDef().acc;
+    if w != null { a += w.ench * 3 - strPenalty(w) * 4; }
+    return a;
+}
+function playerDmg(mult) {
+    let wd = weaponDef();
+    let w = p.eq.weapon;
+    let dmg = ri(wd.d[0], wd.d[1]) + Std.int((pStr() - 10) / 2);
+    if w != null { dmg += w.ench; }
+    if p.cls == "rogue" { dmg += 1; }
+    return Std.Math.max(1, Std.int(dmg * mult));
+}
+function playerSpeed() {
+    let s = 100;
+    if p.st.haste != null { s = 200; }
+    if p.st.slow != null { s = Std.int(s / 2); }
+    return s;
+}
+function sightRadius() {
+    if p.st.blind != null { return 2; }
+    return 9 + ringBonus("rsight");
+}
+function xpNeed(l) { return 10 * l * l + 20 * l; }
+
+function addItemToInv(it) {
+    let d = ITM[it.id];
+    if d.t == "potion" || d.t == "scroll" || d.t == "food" || d.t == "ammo" {
+        for let q of p.inv {
+            if q.id == it.id && (q.ench == null ? 0 : q.ench) == (it.ench == null ? 0 : it.ench) { q.n += it.n; return true; }
+        }
+    }
+    if p.inv.length >= 26 { return false; }
+    if it.uid == null { it.uid = nextUid(); }
+    p.inv.push(it);
+    return true;
+}
+
+function visibleMons() {
+    let out = [];
+    for let m of mons {
+        if isVis(m.x, m.y) || p.st.telepathy != null { out.push(m); }
+    }
+    return out;
+}
+
+function nearestAwakeMon(maxd) {
+    let best = null;
+    let bd = 99999;
+    for let m of mons {
+        if !m.asleep && isVis(m.x, m.y) {
+            let d = dist2(m.x, m.y, px, py);
+            if d < bd && d <= maxd * maxd { bd = d; best = m; }
+        }
+    }
+    return best;
+}
+
+function nearestVisibleMon(maxd) {
+    let best = null;
+    let bd = 99999;
+    for let m of mons {
+        if isVis(m.x, m.y) {
+            let d = dist2(m.x, m.y, px, py);
+            if d < bd && d <= maxd * maxd { bd = d; best = m; }
+        }
+    }
+    return best;
+}
+
+// ---------------------------------------------------------------------------
+// New game / levels
+// ---------------------------------------------------------------------------
+function shuffled(arr) {
+    let a = arr.slice();
+    rng.shuffle(a);
+    return a;
+}
+
+function newGame(cid) {
+    let c = CLS[cid];
+    known = {};
+    APP = {};
+    let pc = shuffled(POTCOL);
+    for let i = 0; i < POTIONS.length; i++ { APP[POTIONS[i]] = pc[i % pc.length]; }
+    let wm = shuffled(WANDMAT);
+    for let i = 0; i < WANDS.length; i++ { APP[WANDS[i]] = wm[i % wm.length]; }
+    let gm = shuffled(GEMS);
+    for let i = 0; i < RINGS.length; i++ { APP[RINGS[i]] = gm[i % gm.length]; }
+    for let id of SCROLLS { APP[id] = (pick(SYL) + pick(SYL)).toUpperCase() + " " + (pick(SYL) + pick(SYL)).toUpperCase(); }
+    levels = {};
+    depth = 1;
+    turn = 0;
+    msgs = [];
+    fx = [];
+    autoPath = [];
+    resting = 0;
+    seenMons = {};
+    p = { cls: cid, hp: c.hp, maxhp: c.hp, mp: c.mp, maxmp: c.mp, str: c.str, dex: c.dex, int: c.int, lvl: 1, xp: 0, coins: 0, food: 1800,
+          inv: [], eq: { weapon: null, armor: null, shield: null, ring: null, amulet: null }, st: {}, energy: 100, kills: 0, pblade: 0, cause: "", hasAmulet: false, maxDepth: 1 };
+    for let id of c.kit {
+        let it = makeItem(id, 1);
+        it.ench = 0;
+        it.iden = true;
+        if id == "arrow" { it.n = 25; }
+        if id == "ration" { it.n = 1; }
+        addItemToInv(it);
+        let t = ITM[id].t;
+        if t == "potion" || t == "scroll" { known[id] = true; }
+    }
+    for let it of p.inv.slice() {
+        let t = ITM[it.id].t;
+        if t == "weapon" && p.eq.weapon == null { p.eq.weapon = it; removeFromInv(it); }
+        if t == "armor" && p.eq.armor == null { p.eq.armor = it; removeFromInv(it); }
+        if t == "shield" && p.eq.shield == null { p.eq.shield = it; removeFromInv(it); }
+    }
+    genLevel(1, "down");
+    explored = Std.Array.fill(MW * MH, false);
+    px = upPos[0];
+    py = upPos[1];
+    computeFov(px, py, sightRadius());
+    msg("You descend into the Depths of Novac. Find the Amulet on floor " + MAXDEPTH + "!", CY);
+    msg("Press ? for help.", CD);
+    state = "play";
+    dirty = true;
+}
+
+function removeFromInv(it) {
+    let keep = [];
+    for let q of p.inv { if q.uid != it.uid { keep.push(q); } }
+    p.inv = keep;
+}
+
+function saveLevel() {
+    levels["" + depth] = { tiles: tiles, explored: explored, traps: traps, lights: lights, mons: mons, floorItems: floorItems, upPos: upPos, downPos: downPos };
+}
+
+function changeLevel(newDepth, arrive) {
+    // adjacent monsters follow the player
+    let followers = [];
+    if arrive != "fall" {
+        for let m of mons {
+            if !m.asleep && cheb(m.x, m.y, px, py) <= 1 && !has(MON[m.id].f, "boss") { followers.push(m); }
+        }
+    }
+    let keep = [];
+    let fids = [];
+    for let f of followers { fids.push(f.uid); }
+    for let m of mons { if !has(fids, m.uid) { keep.push(m); } }
+    mons = keep;
+    saveLevel();
+    depth = newDepth;
+    if depth > p.maxDepth { p.maxDepth = depth; }
+    let stored = levels["" + depth];
+    if stored != null {
+        tiles = stored.tiles;
+        explored = stored.explored;
+        traps = stored.traps;
+        lights = stored.lights;
+        mons = stored.mons;
+        floorItems = stored.floorItems;
+        upPos = stored.upPos;
+        downPos = stored.downPos;
+    } else {
+        genLevel(depth, arrive);
+        explored = Std.Array.fill(MW * MH, false);
+    }
+    if arrive == "down" { px = upPos[0]; py = upPos[1]; }
+    else if arrive == "up" { px = downPos[0]; py = downPos[1]; }
+    else {
+        let c = randomFloor();
+        px = c[0];
+        py = c[1];
+    }
+    for let m of followers {
+        let q = freeNear(px, py);
+        if q != null { m.x = q[0]; m.y = q[1]; mons.push(m); }
+    }
+    distValid = false;
+    autoPath = [];
+    resting = 0;
+    seenMons = {};
+    computeFov(px, py, sightRadius());
+    dirty = true;
+}
+
+// ---------------------------------------------------------------------------
+// Damage, death, experience
+// ---------------------------------------------------------------------------
+function damagePlayer(dmg, src) {
+    p.hp -= dmg;
+    flash = 0.25;
+    flashCol = [255, 40, 40];
+    shake = 0.15;
+    addText(px, py, "-" + dmg, CR);
+    autoPath = [];
+    resting = 0;
+    if p.hp <= 0 { die(src); }
+}
+
+function die(src) {
+    if state == "dead" { return; }
+    p.hp = 0;
+    p.cause = src;
+    state = "dead";
+    msg("You die... killed by " + src + " on floor " + depth + ".", CR);
+    finalMsg = "killed by " + src;
+    recordScore(false);
+    beep(90, 500);
+    dirty = true;
+}
+
+function gainXp(n) {
+    p.xp += n;
+    while p.xp >= xpNeed(p.lvl) {
+        p.xp -= xpNeed(p.lvl);
+        p.lvl += 1;
+        let hpGain = p.cls == "warrior" ? 8 : (p.cls == "rogue" ? 6 : 4);
+        p.maxhp += hpGain;
+        p.hp = Std.Math.min(p.maxhp, p.hp + Std.int(p.maxhp * 0.3));
+        let mpGain = p.cls == "mage" ? 5 : 2;
+        p.maxmp += mpGain;
+        p.mp = Std.Math.min(p.maxmp, p.mp + mpGain * 2);
+        if p.lvl % 2 == 0 { p.str += 1; } else { p.dex += 1; }
+        if p.cls == "mage" { p.int += 1; }
+        msg("Welcome to level " + p.lvl + "!", CY);
+        addText(px, py, "LEVEL UP", CY);
+        beep(880, 120);
+        for let a of ABIL {
+            if a.cls == p.cls && a.lvl == p.lvl { msg("You learn " + a.n + "! (press c)", CP); }
+        }
+    }
+}
+
+function killMon(m, byPlayer) {
+    let d = MON[m.id];
+    let keep = [];
+    for let q of mons { if q.uid != m.uid { keep.push(q); } }
+    mons = keep;
+    addFlash(m.x, m.y, [255, 200, 120]);
+    if byPlayer {
+        p.kills += 1;
+        gainXp(d.xp);
+        msg("You kill the " + d.n + "!", CG);
+    } else {
+        msg("The " + d.n + " dies.", CD);
+    }
+    if m.loot > 0 { floorItems.push({ x: m.x, y: m.y, it: { id: "coins", n: m.loot } }); }
+    if chance(0.35) { floorItems.push({ x: m.x, y: m.y, it: { id: "coins", n: ri(2, 8) * depth } }); }
+    if chance(0.12) || has(d.f, "boss") { floorItems.push({ x: m.x, y: m.y, it: randomItem(depth + (has(d.f, "boss") ? 3 : 0)) }); }
+    if m.id == "dragon" {
+        floorItems.push({ x: m.x, y: m.y, it: { id: "amulet", n: 1, ench: 0, ch: 0, iden: true } });
+        msg("The Ancient Dragon falls! Something glitters in its ashes...", CY);
+    }
+    if m.id == "king" { msg("The Goblin King is dead! Its crown rolls away.", CY); }
+    dirty = true;
+}
+
+function damageMon(m, dmg, byPlayer, col) {
+    m.hp -= dmg;
+    m.asleep = false;
+    m.st.sleep = null;
+    addText(m.x, m.y, "" + dmg, col != null ? col : CY);
+    addFlash(m.x, m.y, [255, 255, 255]);
+    if m.hp <= 0 { killMon(m, byPlayer); return true; }
+    return false;
+}
+
+function wakeNear(x, y, r) {
+    for let m of mons {
+        if m.asleep && cheb(m.x, m.y, x, y) <= r { m.asleep = false; m.alert = 25; }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Player attacks
+// ---------------------------------------------------------------------------
+function playerAttack(m, mult, auto) {
+    let d = MON[m.id];
+    let sleeping = m.asleep || m.st.sleep != null;
+    let hit = sleeping || ri(1, 100) <= clamp(playerAcc() - d.def * 4, 12, 97);
+    m.asleep = false;
+    m.alert = 30;
+    m.lx = px;
+    m.ly = py;
+    if !hit {
+        msg("You miss the " + d.n + ".", CD);
+        addText(m.x, m.y, "miss", CD);
+        return false;
+    }
+    let dmg = playerDmg(mult);
+    let crit = chance(0.05 + pDex() / 200);
+    if sleeping {
+        dmg = dmg * (p.cls == "rogue" ? 3 : 2);
+        msg("You strike the sleeping " + d.n + "!", CY);
+    } else if crit {
+        dmg = dmg * 2;
+        msg("Critical hit!", CY);
+    }
+    if p.pblade > 0 {
+        p.pblade -= 1;
+        m.st.poison = (m.st.poison != null ? m.st.poison : 0) + 6;
+    }
+    let dead = damageMon(m, dmg, true, null);
+    if !dead { msg("You hit the " + d.n + " for " + dmg + ".", CW); }
+    beep(220, 30);
+    wakeNear(m.x, m.y, 3);
+    return true;
+}
+
+function cellFree(x, y) {
+    return passable(x, y) && tileAt(x, y) != T_LAVA && monAt(x, y) == null && !(x == px && y == py);
+}
+
+// ---------------------------------------------------------------------------
+// Bolts and projectiles
+// ---------------------------------------------------------------------------
+function extendLine(x0, y0, tx, ty, range) {
+    let dx = tx - x0;
+    let dy = ty - y0;
+    let mx = Std.Math.max(Std.Math.abs(dx), Std.Math.abs(dy));
+    if mx == 0 { return []; }
+    let fx2 = x0 + Std.Math.floor(dx * range / mx + (dx > 0 ? 0.5 : -0.5));
+    let fy2 = y0 + Std.Math.floor(dy * range / mx + (dy > 0 ? 0.5 : -0.5));
+    return lineCells(x0, y0, fx2, fy2);
+}
+
+// follows a bolt from the player; returns { mon, cells }
+function traceBolt(x0, y0, tx, ty, range, stopAtTarget) {
+    let cells = extendLine(x0, y0, tx, ty, range);
+    let path = [];
+    for let c of cells {
+        if opaque(c[0], c[1]) || !inb(c[0], c[1]) { return { mon: null, cells: path, hitWall: c }; }
+        path.push(c);
+        let m = monAt(c[0], c[1]);
+        if m != null { return { mon: m, cells: path, hitWall: null }; }
+        if stopAtTarget && c[0] == tx && c[1] == ty { break; }
+    }
+    return { mon: null, cells: path, hitWall: null };
+}
+
+function applyBolt(kind, m, power) {
+    let d = MON[m.id];
+    if kind == "fire" {
+        let dmg = ri(6, 12) + power;
+        if has(d.f, "fire") { msg("The " + d.n + " is immune to fire.", CD); return; }
+        msg("The firebolt burns the " + d.n + "!", CY);
+        m.st.burn = 4;
+        damageMon(m, dmg, true, [255, 170, 60]);
+    } else if kind == "frost" {
+        msg("The " + d.n + " is chilled.", CB);
+        m.st.slow = 12;
+        damageMon(m, ri(3, 8) + power, true, CB);
+    } else if kind == "light" {
+        damageMon(m, ri(8, 16) + power, true, [255, 255, 140]);
+        // chain to the two nearest other monsters
+        let hops = 0;
+        let lastx = m.x;
+        let lasty = m.y;
+        for let o of mons.slice() {
+            if o.uid != m.uid && hops < 2 && cheb(o.x, o.y, lastx, lasty) <= 4 && isVis(o.x, o.y) {
+                addBolt(lineCells(lastx, lasty, o.x, o.y), [255, 255, 160]);
+                damageMon(o, ri(5, 10) + power, true, [255, 255, 140]);
+                lastx = o.x;
+                lasty = o.y;
+                hops++;
+            }
+        }
+    } else if kind == "sleep" {
+        m.st.sleep = 20;
+        msg("The " + d.n + " falls asleep.", CB);
+    } else if kind == "tele" {
+        let c = randomFloor();
+        m.x = c[0];
+        m.y = c[1];
+        m.alert = 0;
+        msg("The " + d.n + " vanishes!", CP);
+    }
+}
+
+function explode(cx, cy, r, dmg, col, byPlayer) {
+    let cells = [];
+    for let y = cy - r; y <= cy + r; y++ {
+        for let x = cx - r; x <= cx + r; x++ {
+            if dist2(x, y, cx, cy) <= r * r + 1 && inb(x, y) && !opaque(x, y) {
+                cells.push([x, y]);
+                addFlash(x, y, col);
+                let m = monAt(x, y);
+                if m != null { damageMon(m, ri(Std.int(dmg / 2), dmg), byPlayer, col); }
+                if x == px && y == py && !byPlayer { damagePlayer(ri(Std.int(dmg / 2), dmg), "an explosion"); }
+            }
+        }
+    }
+    beep(110, 120);
+    shake = 0.2;
+}
+
+// ---------------------------------------------------------------------------
+// Monster behaviour
+// ---------------------------------------------------------------------------
+function ensureDist() {
+    if !distValid {
+        distMap = bfsDist(px, py, 40);
+        distValid = true;
+    }
+}
+
+function monSpeed(m) {
+    let s = MON[m.id].spd;
+    if m.st.slow != null { s = Std.int(s / 2); }
+    return s;
+}
+
+function monCanEnter(m, x, y) {
+    if !inb(x, y) { return false; }
+    let t = tileAt(x, y);
+    if !TPASS[t] { return false; }
+    if t == T_LAVA && !has(MON[m.id].f, "fire") { return false; }
+    if t == T_DOOR && has(MON[m.id].f, "nodoor") { return false; }
+    if t == T_UP || t == T_DOWN { return true; }
+    if monAt(x, y) != null || (x == px && y == py) { return false; }
+    return true;
+}
+
+function monMoveTo(m, x, y) {
+    if tileAt(x, y) == T_DOOR { setTile(x, y, T_ODOOR); distValid = false; }
+    m.x = x;
+    m.y = y;
+}
+
+function monStepToward(m) {
+    ensureDist();
+    let cur = distMap[m.y * MW + m.x];
+    let bestD = cur < 0 ? 9999 : cur;
+    let bx = -1;
+    let by = -1;
+    let dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+    for let dr of dirs {
+        let nx = m.x + dr[0];
+        let ny = m.y + dr[1];
+        if monCanEnter(m, nx, ny) {
+            let nd = distMap[ny * MW + nx];
+            if nd >= 0 && nd < bestD { bestD = nd; bx = nx; by = ny; }
+        }
+    }
+    if bx >= 0 { monMoveTo(m, bx, by); return true; }
+    return false;
+}
+
+function monStepAway(m) {
+    ensureDist();
+    let bestD = distMap[m.y * MW + m.x];
+    let bx = -1;
+    let by = -1;
+    let dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+    for let dr of dirs {
+        let nx = m.x + dr[0];
+        let ny = m.y + dr[1];
+        if monCanEnter(m, nx, ny) {
+            let nd = distMap[ny * MW + nx];
+            if nd < 0 { nd = 60; }
+            if nd > bestD { bestD = nd; bx = nx; by = ny; }
+        }
+    }
+    if bx >= 0 { monMoveTo(m, bx, by); return true; }
+    return false;
+}
+
+function monWander(m) {
+    let dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+    let dr = pick(dirs);
+    let nx = m.x + dr[0];
+    let ny = m.y + dr[1];
+    if monCanEnter(m, nx, ny) { monMoveTo(m, nx, ny); }
+}
+
+function monsterAttack(m) {
+    let d = MON[m.id];
+    let chanceHit = clamp(d.acc - armorValue() * 3 - (pDex() - 10), 12, 95);
+    if ri(1, 100) > chanceHit {
+        msg("The " + d.n + " misses you.", CD);
+        return;
+    }
+    let dmg = ri(d.d[0], d.d[1]);
+    if depth > 6 && !has(d.f, "boss") { dmg += 1; }
+    let reduce = ri(0, Std.int(armorValue() / 2));
+    dmg = Std.Math.max(1, dmg - reduce);
+    msg("The " + d.n + " hits you for " + dmg + ".", CR);
+    beep(150, 40);
+    if has(d.f, "poison") && chance(0.5) {
+        p.st.poison = (p.st.poison != null ? p.st.poison : 0) + 5;
+        msg("You are poisoned!", CG);
+    }
+    if has(d.f, "fire") && chance(0.5) && p.st.burn == null {
+        p.st.burn = 4;
+        msg("You catch fire!", CY);
+    }
+    if has(d.f, "drain") {
+        m.hp = Std.Math.min(m.maxhp, m.hp + Std.int(dmg / 2));
+        if p.mp > 0 { p.mp = Std.Math.max(0, p.mp - 3); msg("The wraith drains your energy.", CP); }
+    }
+    if has(d.f, "thief") && p.coins > 0 {
+        let amt = Std.Math.min(p.coins, ri(10, 30) * depth);
+        p.coins -= amt;
+        m.loot += amt;
+        m.fled = true;
+        msg("The thief imp steals " + amt + " gold and vanishes!", CY);
+        let c = randomFloor();
+        m.x = c[0];
+        m.y = c[1];
+    }
+    damagePlayer(dmg, cap(d.n) + "");
+    if state == "dead" { finalMsg = "killed by a " + d.n; }
+}
+
+function clearShot(x0, y0, x1, y1) {
+    let cells = lineCells(x0, y0, x1, y1);
+    for let c of cells {
+        if c[0] == x1 && c[1] == y1 { return true; }
+        if opaque(c[0], c[1]) || monAt(c[0], c[1]) != null { return false; }
+    }
+    return true;
+}
+
+function monsterRanged(m) {
+    let d = MON[m.id];
+    addBolt(lineCells(m.x, m.y, px, py), d.magic ? [255, 140, 255] : [220, 200, 150]);
+    if has(d.f, "breath") {
+        msg("The " + d.n + " breathes a torrent of flame!", CR);
+        let dmg = ri(12, 24);
+        dmg = Std.Math.max(4, dmg - Std.int(armorValue() / 2));
+        m.cd = 5;
+        shake = 0.3;
+        beep(90, 250);
+        for let c of lineCells(m.x, m.y, px, py) { addFlash(c[0], c[1], [255, 120, 30]); }
+        damagePlayer(dmg, "dragon fire");
+        if p.st.burn == null { p.st.burn = 4; }
+        return;
+    }
+    let chanceHit = d.magic ? 100 : clamp(d.acc - armorValue() * 2, 15, 92);
+    if ri(1, 100) > chanceHit {
+        msg("The " + d.n + " " + d.rdesc + " and misses.", CD);
+        return;
+    }
+    let dmg = ri(d.d[0] + 1, d.d[1] + (d.magic ? 5 : 1));
+    if !d.magic { dmg = Std.Math.max(1, dmg - ri(0, Std.int(armorValue() / 3))); }
+    msg("The " + d.n + " " + d.rdesc + " - you take " + dmg + ".", CR);
+    damagePlayer(dmg, "a " + d.n);
+}
+
+function monsterTurn(m) {
+    let d = MON[m.id];
+    // status effects
+    if m.st.poison != null {
+        m.hp -= 1;
+        m.st.poison -= 1;
+        if m.st.poison <= 0 { m.st.poison = null; }
+        if m.hp <= 0 { killMon(m, true); return; }
+    }
+    if m.st.burn != null {
+        m.hp -= 2;
+        addText(m.x, m.y, "2", [255, 150, 50]);
+        m.st.burn -= 1;
+        if m.st.burn <= 0 { m.st.burn = null; }
+        if m.hp <= 0 { killMon(m, true); return; }
+    }
+    if m.st.slow != null { m.st.slow -= 1; if m.st.slow <= 0 { m.st.slow = null; } }
+    if m.st.sleep != null { m.st.sleep -= 1; if m.st.sleep <= 0 { m.st.sleep = null; } return; }
+    if has(d.f, "regen") && chance(0.3) && m.hp < m.maxhp { m.hp += 1; }
+    if m.cd > 0 { m.cd -= 1; }
+
+    let dd = cheb(m.x, m.y, px, py);
+    let sees = isVis(m.x, m.y) && dd <= 14;
+    if m.asleep {
+        if sees && dd <= 8 && chance(p.cls == "rogue" ? 0.04 : 0.10) { m.asleep = false; m.alert = 25; }
+        return;
+    }
+    if sees { m.alert = 25; m.lx = px; m.ly = py; }
+    else if m.alert > 0 { m.alert -= 1; }
+
+    if m.st.fear != null {
+        m.st.fear -= 1;
+        if m.st.fear <= 0 { m.st.fear = null; }
+        if !monStepAway(m) { if dd <= 1 { monsterAttack(m); } }
+        return;
+    }
+    if m.fled {
+        if sees { monStepAway(m); }
+        return;
+    }
+    if m.st.confused != null {
+        m.st.confused -= 1;
+        if m.st.confused <= 0 { m.st.confused = null; }
+        monWander(m);
+        return;
+    }
+    if m.alert <= 0 {
+        if chance(0.2) { monWander(m); }
+        return;
+    }
+    if has(d.f, "erratic") && chance(0.4) { monWander(m); return; }
+
+    // summoner
+    if has(d.f, "summon") && sees && m.cd == 0 && mons.length < 40 {
+        m.cd = 9;
+        msg("The " + d.n + " calls for help!", CR);
+        for let i = 0; i < 2; i++ {
+            let q = freeNear(m.x, m.y);
+            if q != null { let g = spawnMon("goblin", q[0], q[1], false); g.alert = 30; }
+        }
+        return;
+    }
+    // ranged
+    if has(d.f, "ranged") || has(d.f, "breath") {
+        let r = d.rng != null ? d.rng : 7;
+        if sees && dd <= r && clearShot(m.x, m.y, px, py) && m.cd == 0 {
+            if has(d.f, "keepdist") && dd <= 2 && monStepAway(m) { return; }
+            monsterRanged(m);
+            return;
+        }
+    }
+    if dd <= 1 && !(m.x != px && m.y != py && (opaque(m.x, py) && opaque(px, m.y))) {
+        monsterAttack(m);
+        return;
+    }
+    // flee when badly hurt
+    if has(d.f, "flee") && m.hp < m.maxhp * 0.3 && monStepAway(m) { return; }
+    if !monStepToward(m) { monWander(m); }
+}
+
+// ============================================================================
+//  TURN SYSTEM AND PLAYER ACTIONS
+// ============================================================================
+function runMonsters() {
+    let guard = 0;
+    while p.energy < 100 && state == "play" && guard < 400 {
+        guard++;
+        p.energy += playerSpeed();
+        for let m of mons.slice() {
+            if m.hp <= 0 { continue; }
+            m.energy += monSpeed(m);
+            while m.energy >= 100 && m.hp > 0 && state == "play" {
+                m.energy -= 100;
+                monsterTurn(m);
+            }
+        }
+    }
+}
+
+function statusTick(name, endMsg) {
+    if p.st[name] != null {
+        p.st[name] -= 1;
+        if p.st[name] <= 0 { p.st[name] = null; if endMsg != "" { msg(endMsg, CD); } }
+    }
+}
+
+function tickPlayerStatus() {
+    // hunger
+    p.food -= 1;
+    if p.food == 300 { msg("You are getting hungry.", CY); }
+    if p.food == 100 { msg("You feel weak with hunger!", CR); }
+    if p.food <= 0 {
+        p.food = 0;
+        if turn % 4 == 0 { damagePlayer(1, "starvation"); }
+    }
+    // regeneration
+    let interval = Std.Math.max(2, 11 - Std.int(p.lvl / 2) - ringBonus("rregen") * 2);
+    if turn % interval == 0 && p.hp < p.maxhp && p.food > 0 && p.st.poison == null { p.hp += 1; }
+    if turn % Std.Math.max(3, 10 - Std.int(p.int / 3)) == 0 && p.mp < p.maxmp { p.mp += 1; }
+    if p.st.poison != null {
+        damagePlayer(1, "poison");
+        if state == "dead" { return; }
+    }
+    if p.st.burn != null {
+        if tileAt(px, py) == T_WATER { p.st.burn = null; msg("The water douses the flames.", CB); }
+        else { damagePlayer(2, "burning"); if state == "dead" { return; } }
+    }
+    statusTick("poison", "You feel better.");
+    statusTick("burn", "The flames die out.");
+    statusTick("confused", "You are no longer confused.");
+    statusTick("blind", "You can see again.");
+    statusTick("slow", "You speed up again.");
+    statusTick("haste", "You slow down.");
+    statusTick("telepathy", "Your mind returns to normal.");
+    statusTick("ward", "Your magical ward fades.");
+    if tileAt(px, py) == T_LAVA { damagePlayer(10, "lava"); }
+    // passive trap search
+    for let dy = -1; dy <= 1; dy++ {
+        for let dx = -1; dx <= 1; dx++ {
+            let t = traps[(px + dx) + "," + (py + dy)];
+            if t != null && !t.known && chance(p.cls == "rogue" ? 0.5 : 0.2) {
+                t.known = true;
+                msg("You notice a trap!", CY);
+            }
+        }
+    }
+}
+
+function checkNewMonsters() {
+    for let m of mons {
+        if isVis(m.x, m.y) {
+            if m.seen != true {
+                m.seen = true;
+                autoPath = [];
+                resting = 0;
+                if has(MON[m.id].f, "boss") { msg("You see the " + MON[m.id].n + "!", CR); beep(200, 200); }
+            }
+        } else { m.seen = false; }
+    }
+}
+
+function endTurn(cost) {
+    p.energy -= cost;
+    turn += 1;
+    tickPlayerStatus();
+    if state != "play" { return; }
+    computeFov(px, py, sightRadius());
+    distValid = false;
+    checkNewMonsters();
+    runMonsters();
+    dirty = true;
+}
+
+// ---------------------------------------------------------------------------
+// Moving and bumping
+// ---------------------------------------------------------------------------
+function pickupHere() {
+    let keep = [];
+    let got = false;
+    for let fi of floorItems {
+        if fi.x == px && fi.y == py {
+            if fi.it.id == "coins" {
+                p.coins += fi.it.n;
+                msg("You pick up " + fi.it.n + " gold.", CY);
+                beep(900, 30);
+                got = true;
+            } else if fi.it.id == "amulet" {
+                p.hasAmulet = true;
+                msg("You take the Amulet of Novac! You win!", CY);
+                state = "win";
+                finalMsg = "escaped with the Amulet";
+                recordScore(true);
+                got = true;
+            } else if addItemToInv(fi.it) {
+                msg("You pick up " + itemName(fi.it) + ".", CW);
+                got = true;
+            } else {
+                msg("Your pack is full; you leave " + itemName(fi.it) + ".", CR);
+                keep.push(fi);
+            }
+        } else { keep.push(fi); }
+    }
+    floorItems = keep;
+    return got;
+}
+
+function triggerTrap(x, y) {
+    let key = x + "," + y;
+    let t = traps[key];
+    if t == null { return; }
+    t.known = true;
+    addFlash(x, y, [255, 80, 80]);
+    autoPath = [];
+    if t.k == "dart" {
+        msg("A poison dart hits you!", CR);
+        p.st.poison = (p.st.poison != null ? p.st.poison : 0) + 6;
+        damagePlayer(ri(2, 5), "a dart trap");
+    } else if t.k == "pit" {
+        if depth < MAXDEPTH {
+            msg("You fall through a hidden pit!", CR);
+            damagePlayer(ri(2, 6), "a fall");
+            if state == "play" {
+                traps[key] = null;
+                changeLevel(depth + 1, "fall");
+                msg("You land hard on floor " + depth + ".", CY);
+            }
+        } else { msg("You stumble into a pit, but the floor holds.", CD); }
+    } else if t.k == "fire" {
+        msg("Flames burst from the floor!", CR);
+        p.st.burn = 4;
+        explode(x, y, 1, 8, [255, 140, 40], false);
+    } else if t.k == "tele" {
+        msg("A magical trap teleports you!", CP);
+        let c = randomFloor();
+        px = c[0];
+        py = c[1];
+    } else if t.k == "alarm" {
+        msg("An alarm shrieks through the dungeon!", CR);
+        for let m of mons { m.asleep = false; m.alert = 40; m.lx = px; m.ly = py; }
+    } else if t.k == "gas" {
+        msg("Green gas hisses out of the floor.", CG);
+        p.st.poison = (p.st.poison != null ? p.st.poison : 0) + 8;
+    }
+}
+
+function openChest(x, y) {
+    setTile(x, y, T_OCHEST);
+    msg("You open the chest!", CY);
+    let n = ri(1, 3);
+    for let i = 0; i < n; i++ { floorItems.push({ x: x, y: y, it: randomItem(depth + 2) }); }
+    floorItems.push({ x: x, y: y, it: { id: "coins", n: ri(10, 30) * depth } });
+    beep(700, 80);
+}
+
+function drinkFountain(x, y) {
+    let r = ri(1, 10);
+    if r <= 4 { msg("The water is cool and refreshing.", CB); p.hp = Std.Math.min(p.maxhp, p.hp + 6); p.mp = Std.Math.min(p.maxmp, p.mp + 4); }
+    else if r <= 6 { msg("The water tastes strange... you feel stronger!", CG); p.maxhp += 2; p.hp += 2; }
+    else if r <= 8 { msg("The water is foul! You feel sick.", CR); p.st.poison = 6; }
+    else if r == 9 { msg("A water nymph steals some of your gold!", CY); p.coins = Std.int(p.coins * 0.7); }
+    else { msg("Cold water and a tingling in your bones. You gain experience.", CP); gainXp(8 * depth); }
+    setTile(x, y, T_FLOOR);
+}
+
+function prayAtAltar(x, y) {
+    let cost = 40 * depth;
+    if p.coins >= cost {
+        p.coins -= cost;
+        p.hp = p.maxhp;
+        p.mp = p.maxmp;
+        p.st = {};
+        msg("You offer " + cost + " gold. Warm light heals and cleanses you.", CY);
+        setTile(x, y, T_FLOOR);
+    } else {
+        msg("The altar demands an offering of " + cost + " gold.", CD);
+    }
+}
+
+function tryMove(dx, dy) {
+    if p.st.confused != null && chance(0.5) {
+        dx = ri(-1, 1);
+        dy = ri(-1, 1);
+        if dx == 0 && dy == 0 { dx = 1; }
+    }
+    let nx = px + dx;
+    let ny = py + dy;
+    if !inb(nx, ny) { return false; }
+    // no cutting corners between two walls
+    if dx != 0 && dy != 0 && opaque(px + dx, py) && opaque(px, py + dy) { return false; }
+    let m = monAt(nx, ny);
+    if m != null {
+        playerAttack(m, 1.0, false);
+        endTurn(weaponDef().cost != null ? weaponDef().cost : 100);
+        return true;
+    }
+    let t = tileAt(nx, ny);
+    if t == T_DOOR {
+        setTile(nx, ny, T_ODOOR);
+        distValid = false;
+        endTurn(100);
+        return true;
+    }
+    if t == T_CHEST { openChest(nx, ny); endTurn(100); return true; }
+    if t == T_FOUNT { drinkFountain(nx, ny); endTurn(100); return true; }
+    if t == T_ALTAR { prayAtAltar(nx, ny); endTurn(100); return true; }
+    if !TPASS[t] { return false; }
+    if t == T_LAVA && p.st.levitate == null {
+        msg("You refuse to step into the lava.", CD);
+        autoPath = [];
+        return false;
+    }
+    px = nx;
+    py = ny;
+    if t == T_WATER && p.st.burn != null { p.st.burn = null; msg("You douse the flames.", CB); }
+    let trapKey = nx + "," + ny;
+    let fl = false;
+    for let fi of floorItems { if fi.x == nx && fi.y == ny { fl = true; } }
+    if fl { pickupHere(); }
+    if state == "win" { return true; }
+    if traps[trapKey] != null { triggerTrap(nx, ny); }
+    if state == "play" { endTurn(100); }
+    return true;
+}
+
+function useStairs(dir) {
+    let t = tileAt(px, py);
+    if t == T_DOWN && (dir == "down" || dir == "any") {
+        msg("You descend the stairs.", CB);
+        changeLevel(depth + 1, "down");
+        endTurnQuiet();
+        return true;
+    }
+    if t == T_UP && (dir == "up" || dir == "any") {
+        if depth == 1 { msg("The exit above is sealed. The Amulet must be found first!", CD); return false; }
+        msg("You climb the stairs.", CB);
+        changeLevel(depth - 1, "up");
+        endTurnQuiet();
+        return true;
+    }
+    if dir != "any" { msg("There are no stairs here.", CD); }
+    return false;
+}
+
+function endTurnQuiet() {
+    p.energy = 100;
+    checkNewMonsters();
+    dirty = true;
+}
+
+function waitTurn() { endTurn(100); }
+
+function restUntilBetter() {
+    if visibleHostile() { msg("You cannot rest with enemies nearby.", CD); return; }
+    resting = 120;
+}
+
+function visibleHostile() {
+    for let m of mons { if isVis(m.x, m.y) && !m.asleep { return true; } }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Items
+// ---------------------------------------------------------------------------
+function equipItem(it) {
+    let t = ITM[it.id].t;
+    let slot = t == "weapon" ? "weapon" : (t == "armor" ? "armor" : (t == "shield" ? "shield" : (t == "ring" ? "ring" : (t == "amulet" ? "amulet" : ""))));
+    if slot == "" { msg("You cannot equip that.", CD); return false; }
+    removeFromInv(it);
+    if p.eq[slot] != null { addItemToInv(p.eq[slot]); }
+    p.eq[slot] = it;
+    it.iden = true;
+    if t == "ring" { identifyItem(it); }
+    msg("You equip the " + itemName(it) + ".", CW);
+    if strPenalty(it) > 0 { msg("It is too heavy for you (need " + ITM[it.id].str + " strength).", CY); }
+    endTurn(100);
+    return true;
+}
+
+function unequipSlot(slot) {
+    let it = p.eq[slot];
+    if it == null { return; }
+    if !addItemToInv(it) { msg("Your pack is full.", CR); return; }
+    p.eq[slot] = null;
+    msg("You remove the " + itemName(it) + ".", CW);
+    endTurn(100);
+}
+
+function dropItem(it) {
+    removeFromInv(it);
+    floorItems.push({ x: px, y: py, it: it });
+    msg("You drop " + itemName(it) + ".", CW);
+    endTurn(100);
+}
+
+function consume(it) {
+    it.n -= 1;
+    if it.n <= 0 { removeFromInv(it); }
+}
+
+function eatItem(it) {
+    let d = ITM[it.id];
+    p.food = Std.Math.min(2000, p.food + d.food);
+    msg("You eat the " + d.n + ". Delicious!", CG);
+    consume(it);
+    endTurn(100);
+}
+
+function quaffItem(it) {
+    let id = it.id;
+    let d = ITM[id];
+    let wasKnown = known[id] == true;
+    consume(it);
+    if id == "healing" {
+        let amt = 20 + p.lvl * 3;
+        p.hp = Std.Math.min(p.maxhp, p.hp + amt);
+        p.st.poison = null;
+        msg("You feel much better!", CG);
+        addText(px, py, "+" + amt, CG);
+    } else if id == "energy" {
+        p.mp = p.maxmp;
+        msg("Energy crackles through you.", CB);
+    } else if id == "strength" {
+        p.str += 1;
+        msg("You feel stronger!", CY);
+    } else if id == "speed" {
+        p.st.haste = 25;
+        msg("You move like lightning!", CY);
+    } else if id == "telepathy" {
+        p.st.telepathy = 80;
+        msg("You sense the minds around you.", CP);
+    } else if id == "descent" {
+        msg("You sink through the floor!", CP);
+        known[id] = true;
+        if depth < MAXDEPTH {
+            changeLevel(depth + 1, "fall");
+            endTurnQuiet();
+            return;
+        }
+        msg("...but the floor here is too thick.", CD);
+    } else if id == "poison" {
+        p.st.poison = 12;
+        msg("You feel very sick!", CR);
+    } else if id == "confusion" {
+        p.st.confused = 12;
+        msg("Everything spins!", CP);
+    } else if id == "blindness" {
+        p.st.blind = 18;
+        msg("Darkness falls over your eyes!", CR);
+    } else if id == "fire" {
+        msg("Flames burst out of the bottle!", CR);
+        p.st.burn = 3;
+        explode(px, py, 2, 10, [255, 140, 40], false);
+    }
+    if !wasKnown && d.t == "potion" {
+        known[id] = true;
+        msg("It was a potion of " + d.n + ".", CD);
+    }
+    computeFov(px, py, sightRadius());
+    endTurn(100);
+}
+
+function readScroll(it) {
+    let id = it.id;
+    let d = ITM[id];
+    let wasKnown = known[id] == true;
+    consume(it);
+    known[id] = true;
+    if id == "teleport" {
+        let c = randomFloor();
+        px = c[0];
+        py = c[1];
+        msg("You are teleported!", CP);
+    } else if id == "mapping" {
+        let dm = bfsDist(px, py, 999);
+        for let i = 0; i < MW * MH; i++ {
+            if dm[i] >= 0 {
+                explored[i] = true;
+                let x = i % MW;
+                let y = Std.int(i / MW);
+                for let dy = -1; dy <= 1; dy++ { for let dx = -1; dx <= 1; dx++ { if inb(x + dx, y + dy) { explored[(y + dy) * MW + x + dx] = true; } } }
+            }
+        }
+        for let k of traps.keys() { if traps[k] != null { traps[k].known = true; } }
+        msg("The layout of the floor flashes into your mind.", CB);
+    } else if id == "enchantw" {
+        if p.eq.weapon != null { p.eq.weapon.ench += 1; p.eq.weapon.iden = true; msg("Your " + itemName(p.eq.weapon) + " glows blue.", CB); }
+        else { msg("Your hands tingle.", CD); }
+    } else if id == "enchanta" {
+        let tgt = p.eq.armor != null ? p.eq.armor : p.eq.shield;
+        if tgt != null { tgt.ench += 1; tgt.iden = true; msg("Your " + itemName(tgt) + " shimmers.", CB); }
+        else { msg("Your skin prickles.", CD); }
+    } else if id == "identify" {
+        let done = false;
+        for let q of p.inv {
+            let t = ITM[q.id].t;
+            if !done && (t == "potion" || t == "scroll" || t == "wand" || t == "ring" || !q.iden) && (!known[q.id] || !q.iden) && t != "food" && t != "ammo" {
+                identifyItem(q);
+                msg("You identify: " + itemName(q) + ".", CY);
+                done = true;
+            }
+        }
+        if !done { msg("You have nothing left to identify.", CD); }
+    } else if id == "fireball" {
+        msg("A ball of fire erupts around you!", CR);
+        for let m of mons.slice() {
+            if isVis(m.x, m.y) && dist2(m.x, m.y, px, py) <= 36 {
+                damageMon(m, ri(10, 18) + p.lvl, true, [255, 150, 60]);
+                if m.hp > 0 { m.st.burn = 3; }
+            }
+        }
+        shake = 0.25;
+    } else if id == "fear" {
+        msg("A wave of terror rolls out from you.", CP);
+        for let m of mons { if isVis(m.x, m.y) && !has(MON[m.id].f, "boss") { m.st.fear = 15; } }
+    } else if id == "summon" {
+        msg("Monsters appear around you!", CR);
+        for let i = 0; i < 3; i++ {
+            let q = freeNear(px, py);
+            if q != null { let m = spawnMon(pickMonster(depth), q[0], q[1], false); m.alert = 30; }
+        }
+    }
+    if !wasKnown { msg("It was a scroll of " + d.n + ".", CD); }
+    computeFov(px, py, sightRadius());
+    endTurn(100);
+}
+
+function zapWand(it, tx, ty) {
+    let d = ITM[it.id];
+    if it.ch <= 0 { msg("The wand fizzles.", CD); endTurn(100); return; }
+    it.ch -= 1;
+    known[it.id] = true;
+    let r = traceBolt(px, py, tx, ty, 10, false);
+    addBolt(r.cells, d.c);
+    beep(600, 60);
+    if r.mon != null {
+        let kind = it.id == "wfire" ? "fire" : (it.id == "wfrost" ? "frost" : (it.id == "wlight" ? "light" : (it.id == "wsleep" ? "sleep" : "tele")));
+        applyBolt(kind, r.mon, Std.int(p.int / 5));
+        wakeNear(r.mon.x, r.mon.y, 3);
+    } else { msg("The bolt hits nothing.", CD); }
+    endTurn(100);
+}
+
+function throwItem(it, tx, ty) {
+    let d = ITM[it.id];
+    let one = { uid: nextUid(), id: it.id, n: 1, ench: it.ench, ch: it.ch, iden: it.iden };
+    consume(it);
+    let r = traceBolt(px, py, tx, ty, 9, true);
+    let end = r.cells.length > 0 ? r.cells[r.cells.length - 1] : [px, py];
+    addBolt(r.cells, [220, 220, 220]);
+    if d.t == "potion" {
+        msg("The potion shatters!", CD);
+        known[it.id] = true;
+        let ex = end[0];
+        let ey = end[1];
+        for let m of mons.slice() {
+            if cheb(m.x, m.y, ex, ey) <= 1 {
+                if it.id == "poison" { m.st.poison = 10; }
+                if it.id == "confusion" { m.st.confused = 10; }
+                if it.id == "fire" { m.st.burn = 4; damageMon(m, ri(4, 9), true, [255, 150, 60]); }
+                if it.id == "healing" { m.hp = m.maxhp; }
+                if it.id == "blindness" { m.st.sleep = 6; }
+                if it.id == "speed" { m.energy += 100; }
+            }
+        }
+        if it.id == "fire" { addFlash(ex, ey, [255, 140, 40]); }
+    } else if r.mon != null && (d.t == "weapon" || d.t == "ammo") {
+        let dm = ri(d.d[0], d.d[1]) + (d.t == "weapon" ? it.ench : 0);
+        if ri(1, 100) <= clamp(playerAcc() - MON[r.mon.id].def * 4, 15, 97) {
+            msg("Your " + d.n + " hits the " + MON[r.mon.id].n + "!", CW);
+            damageMon(r.mon, dm, true, null);
+        } else { msg("Your " + d.n + " misses.", CD); }
+        wakeNear(r.mon.x, r.mon.y, 3);
+        floorItems.push({ x: end[0], y: end[1], it: one });
+    } else {
+        floorItems.push({ x: end[0], y: end[1], it: one });
+    }
+    endTurn(100);
+}
+
+function fireBow(tx, ty) {
+    let bow = p.eq.weapon;
+    if bow == null || !ITM[bow.id].bow { msg("You need a bow equipped.", CD); return false; }
+    let ammo = null;
+    for let q of p.inv { if q.id == "arrow" { ammo = q; } }
+    if ammo == null { msg("You have no arrows.", CD); return false; }
+    consume(ammo);
+    let r = traceBolt(px, py, tx, ty, 10, false);
+    addBolt(r.cells, [230, 210, 150]);
+    beep(500, 30);
+    let end = r.cells.length > 0 ? r.cells[r.cells.length - 1] : [px, py];
+    if r.mon != null {
+        let m = r.mon;
+        let acc = playerAcc() + 10;
+        if m.asleep || ri(1, 100) <= clamp(acc - MON[m.id].def * 4, 15, 97) {
+            let dmg = ri(3, 7) + bow.ench + Std.int((pDex() - 10) / 2) + (p.cls == "rogue" ? 2 : 0);
+            if m.asleep { dmg = dmg * 2; }
+            msg("Your arrow hits the " + MON[m.id].n + "!", CW);
+            damageMon(m, Std.Math.max(1, dmg), true, null);
+        } else { msg("Your arrow misses.", CD); }
+        wakeNear(m.x, m.y, 3);
+        if chance(0.5) { floorItems.push({ x: end[0], y: end[1], it: { id: "arrow", n: 1, ench: 0, ch: 0, iden: true } }); }
+    } else if chance(0.6) {
+        floorItems.push({ x: end[0], y: end[1], it: { id: "arrow", n: 1, ench: 0, ch: 0, iden: true } });
+    }
+    endTurn(100);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Class abilities
+// ---------------------------------------------------------------------------
+function abilitiesAvailable() {
+    let out = [];
+    for let a of ABIL { if a.cls == p.cls && a.lvl <= p.lvl { out.push(a); } }
+    return out;
+}
+
+function teleportTo(tx, ty, r) {
+    if !isVis(tx, ty) || !cellFree(tx, ty) || cheb(px, py, tx, ty) > r { msg("You cannot go there.", CD); return false; }
+    addFlash(px, py, CP);
+    px = tx;
+    py = ty;
+    addFlash(px, py, CP);
+    return true;
+}
+
+function castAbility(a, tx, ty) {
+    if p.mp < a.cost { msg("Not enough energy (" + a.cost + " needed).", CR); return false; }
+    let id = a.id;
+    if id == "power" {
+        let m = monAt(tx, ty);
+        if m == null || cheb(tx, ty, px, py) > 1 { msg("Nothing there to strike.", CD); return false; }
+        p.mp -= a.cost;
+        msg("POWER STRIKE!", CY);
+        playerAttack(m, 2.0, false);
+    } else if id == "whirl" {
+        let n = 0;
+        p.mp -= a.cost;
+        for let m of mons.slice() { if cheb(m.x, m.y, px, py) <= 1 { playerAttack(m, 1.0, false); n++; } }
+        if n == 0 { msg("You spin around, striking only air.", CD); }
+    } else if id == "cry" {
+        p.mp -= a.cost;
+        msg("You bellow a terrifying war cry!", CY);
+        for let m of mons { if isVis(m.x, m.y) && cheb(m.x, m.y, px, py) <= 8 && !has(MON[m.id].f, "boss") { m.st.fear = 10; } }
+    } else if id == "wind" {
+        p.mp -= a.cost;
+        let amt = Std.int(p.maxhp * 0.35);
+        p.hp = Std.Math.min(p.maxhp, p.hp + amt);
+        addText(px, py, "+" + amt, CG);
+        msg("You catch your second wind.", CG);
+    } else if id == "step" || id == "blink" {
+        if !teleportTo(tx, ty, a.rng) { return false; }
+        p.mp -= a.cost;
+    } else if id == "pblade" {
+        p.mp -= a.cost;
+        p.pblade = 6;
+        msg("Your blade drips with venom.", CG);
+    } else if id == "smoke" {
+        p.mp -= a.cost;
+        msg("You throw down a smoke bomb!", CD);
+        for let m of mons { if cheb(m.x, m.y, px, py) <= 3 { m.st.confused = 8; m.lx = px; m.ly = py; } }
+    } else if id == "assass" {
+        let r = traceBolt(px, py, tx, ty, a.rng, false);
+        addBolt(r.cells, [230, 230, 240]);
+        if r.mon == null { msg("You throw the dagger at nothing.", CD); return false; }
+        p.mp -= a.cost;
+        msg("Assassinate!", CY);
+        damageMon(r.mon, playerDmg(3.0) + 2, true, CY);
+        wakeNear(r.mon.x, r.mon.y, 3);
+    } else if id == "fbolt" || id == "chain" {
+        let r = traceBolt(px, py, tx, ty, a.rng, false);
+        addBolt(r.cells, id == "fbolt" ? [255, 150, 60] : [255, 255, 150]);
+        p.mp -= a.cost;
+        if r.mon != null { applyBolt(id == "fbolt" ? "fire" : "light", r.mon, Std.int(p.int / 3)); wakeNear(r.mon.x, r.mon.y, 3); }
+        else { msg("The spell hits nothing.", CD); }
+        beep(700, 60);
+    } else if id == "nova" {
+        p.mp -= a.cost;
+        msg("A ring of frost explodes outward!", CB);
+        for let m of mons.slice() {
+            if cheb(m.x, m.y, px, py) <= 2 { m.st.slow = 10; damageMon(m, ri(4, 9) + Std.int(p.int / 2), true, CB); }
+        }
+        for let y = py - 2; y <= py + 2; y++ { for let x = px - 2; x <= px + 2; x++ { if inb(x, y) && !opaque(x, y) { addFlash(x, y, CB); } } }
+    } else if id == "heal" {
+        p.mp -= a.cost;
+        let amt = Std.int(p.maxhp * 0.4);
+        p.hp = Std.Math.min(p.maxhp, p.hp + amt);
+        p.st.poison = null;
+        addText(px, py, "+" + amt, CG);
+        msg("Healing light washes over you.", CG);
+    } else if id == "meteor" {
+        if !isVis(tx, ty) || cheb(px, py, tx, ty) > a.rng { msg("Out of range or sight.", CD); return false; }
+        p.mp -= a.cost;
+        msg("A meteor crashes down!", CR);
+        explode(tx, ty, 2, 14 + p.int, [255, 120, 40], true);
+    }
+    endTurn(100);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Pathing helpers and automation
+// ---------------------------------------------------------------------------
+function trapKnownAt(x, y) {
+    let t = traps[x + "," + y];
+    return t != null && t.known;
+}
+
+// breadth-first search over explored, walkable cells. returns { d, par }
+function exploredBfs() {
+    let d = Std.Array.fill(MW * MH, -1);
+    let par = Std.Array.fill(MW * MH, -1);
+    let qs = [py * MW + px];
+    d[py * MW + px] = 0;
+    let qi = 0;
+    let dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+    while qi < qs.length {
+        let c = qs[qi];
+        qi++;
+        let x = c % MW;
+        let y = Std.int(c / MW);
+        for let dr of dirs {
+            let nx = x + dr[0];
+            let ny = y + dr[1];
+            if inb(nx, ny) {
+                let ni = ny * MW + nx;
+                let t = tiles[ni];
+                if d[ni] < 0 && explored[ni] && TPASS[t] && t != T_LAVA && !trapKnownAt(nx, ny) {
+                    if dr[0] != 0 && dr[1] != 0 && opaque(x + dr[0], y) && opaque(x, y + dr[1]) { continue; }
+                    d[ni] = d[c] + 1;
+                    par[ni] = c;
+                    qs.push(ni);
+                }
+            }
+        }
+    }
+    return { d: d, par: par };
+}
+
+function pathFrom(res, target) {
+    let path = [];
+    let c = target;
+    let guard = 0;
+    while c != py * MW + px && c >= 0 && guard < 400 {
+        path.push([c % MW, Std.int(c / MW)]);
+        c = res.par[c];
+        guard++;
+    }
+    path.reverse();
+    return path;
+}
+
+function travelTo(tx, ty) {
+    if !inb(tx, ty) || !explored[ty * MW + tx] { msg("You haven't explored there.", CD); return false; }
+    let res = exploredBfs();
+    let ti = ty * MW + tx;
+    if res.d[ti] < 0 { msg("No known path there.", CD); return false; }
+    autoPath = pathFrom(res, ti);
+    autoKind = "travel";
+    return true;
+}
+
+function autoExplore() {
+    let res = exploredBfs();
+    let best = -1;
+    let bd = 99999;
+    for let fi of floorItems {
+        let i = fi.y * MW + fi.x;
+        if explored[i] && res.d[i] > 0 && res.d[i] < bd { bd = res.d[i]; best = i; }
+    }
+    for let i = 0; i < MW * MH; i++ {
+        if res.d[i] > 0 && res.d[i] < bd {
+            let x = i % MW;
+            let y = Std.int(i / MW);
+            let frontier = false;
+            for let dy = -1; dy <= 1; dy++ {
+                for let dx = -1; dx <= 1; dx++ { if inb(x + dx, y + dy) && !explored[(y + dy) * MW + x + dx] { frontier = true; } }
+            }
+            if frontier { bd = res.d[i]; best = i; }
+        }
+    }
+    if best < 0 { msg("Nothing left to explore here.", CD); autoPath = []; return false; }
+    autoPath = pathFrom(res, best);
+    autoKind = "explore";
+    return true;
+}
+
+// called once per frame while an automatic path is running
+function autoStep(force) {
+    if autoPath.length == 0 { return false; }
+    if force != true && visibleHostile() { autoPath = []; return false; }
+    let c = autoPath[0];
+    autoPath = autoPath.slice(1);
+    let dx = c[0] - px;
+    let dy = c[1] - py;
+    if Std.Math.abs(dx) > 1 || Std.Math.abs(dy) > 1 { autoPath = []; return false; }
+    let hp0 = p.hp;
+    let ok = tryMove(dx, dy);
+    if !ok || p.hp < hp0 { autoPath = []; }
+    if autoPath.length == 0 && autoKind == "explore" && state == "play" && !visibleHostile() { autoExplore(); }
+    return ok;
+}
+
+function restStep() {
+    if resting <= 0 { return; }
+    if visibleHostile() || p.hp >= p.maxhp && p.mp >= p.maxmp && p.st.poison == null { resting = 0; return; }
+    resting -= 1;
+    waitTurn();
+}
+
+// ---------------------------------------------------------------------------
+// A simple bot: used by --autoplay and for testing
+// ---------------------------------------------------------------------------
+function findInv(id) {
+    for let q of p.inv { if q.id == id { return q; } }
+    return null;
+}
+
+function botAct() {
+    if state != "play" { return; }
+    // emergency healing
+    if p.hp < p.maxhp * 0.4 {
+        let h = findInv("healing");
+        if h != null { quaffItem(h); return; }
+        if p.cls == "mage" && p.lvl >= 4 && p.mp >= 8 { castAbility(ABIL[11], px, py); return; }
+        if p.cls == "warrior" && p.lvl >= 7 && p.mp >= 10 { castAbility(ABIL[3], px, py); return; }
+    }
+    if p.food < 250 {
+        let f = findInv("ration");
+        if f == null { f = findInv("bread"); }
+        if f != null { eatItem(f); return; }
+    }
+    // gear up
+    for let q of p.inv {
+        let t = ITM[q.id].t;
+        if (t == "armor" && (p.eq.armor == null || ITM[q.id].ac + q.ench > ITM[p.eq.armor.id].ac + p.eq.armor.ench) && strPenalty(q) == 0) ||
+           (t == "shield" && p.eq.shield == null && strPenalty(q) == 0) ||
+           (t == "weapon" && !ITM[q.id].bow && p.eq.weapon != null && !ITM[p.eq.weapon.id].bow && ITM[q.id].d[1] + q.ench > weaponDef().d[1] + p.eq.weapon.ench && strPenalty(q) == 0 && p.cls != "mage") {
+            equipItem(q);
+            return;
+        }
+    }
+    let near = nearestAwakeMon(9);
+    if near == null { near = nearestVisibleMon(9); }
+    if near != null && !near.asleep {
+        let dd = cheb(near.x, near.y, px, py);
+        if dd <= 1 {
+            if p.cls == "warrior" && p.mp >= 4 && near.hp > 8 { castAbility(ABIL[0], near.x, near.y); return; }
+            tryMove(near.x - px, near.y - py);
+            return;
+        }
+        if p.cls == "mage" && p.mp >= 3 && clearShot(px, py, near.x, near.y) { castAbility(ABIL[8], near.x, near.y); return; }
+        if p.cls == "rogue" && clearShot(px, py, near.x, near.y) && p.eq.weapon != null && ITM[p.eq.weapon.id].bow && findInv("arrow") != null {
+            fireBow(near.x, near.y);
+            return;
+        }
+        if dd <= 2 || p.cls != "mage" {
+            ensureDist();
+            // step toward the monster using the distance map from the player (monster distance)
+            let bx = 0;
+            let by = 0;
+            let bd = 9999;
+            for let dy = -1; dy <= 1; dy++ {
+                for let dx = -1; dx <= 1; dx++ {
+                    let nx = px + dx;
+                    let ny = py + dy;
+                    if (dx != 0 || dy != 0) && inb(nx, ny) && TPASS[tileAt(nx, ny)] && tileAt(nx, ny) != T_LAVA {
+                        let d2 = dist2(nx, ny, near.x, near.y);
+                        if d2 < bd { bd = d2; bx = dx; by = dy; }
+                    }
+                }
+            }
+            if bx != 0 || by != 0 { tryMove(bx, by); return; }
+        }
+        waitTurn();
+        return;
+    }
+    if near != null && near.asleep {
+        // sneak attack sleepers next to us, otherwise ignore them
+        if cheb(near.x, near.y, px, py) <= 1 { tryMove(near.x - px, near.y - py); return; }
+    }
+    if p.hp < p.maxhp * 0.6 && !visibleHostile() { waitTurn(); return; }
+    // wear unknown rings, drink healing when hurt only; explore
+    if autoPath.length > 0 { autoStep(true); return; }
+    if tileAt(px, py) == T_DOWN && depth < MAXDEPTH { useStairs("down"); return; }
+    if autoExplore() { autoStep(true); return; }
+    // nothing left: go downstairs
+    if depth < MAXDEPTH && explored[downPos[1] * MW + downPos[0]] {
+        if travelTo(downPos[0], downPos[1]) { autoStep(true); return; }
+    }
+    waitTurn();
+}
+
+// ============================================================================
+//  RENDERING
+// ============================================================================
+let win = S.window("Depths of Novac", WIN_W, WIN_H, { headless: headless });
+let frameNo = 0;
+let camX = 0;
+let camY = 0;
+let cursor = { x: 0, y: 0 };
+let tgt = null;
+let invMode = "browse";
+let invSel = 0;
+let menuSel = 0;
+let itemMenu = null;
+let helpPage = 0;
+let demo = false;
+let hasSave = false;
+let scoreList = [];
+let hover = { x: -1, y: -1 };
+
+function col(c, a) { win.color(c[0], c[1], c[2], a != null ? a : 255); }
+function dimc(c, f) { return [Std.int(c[0] * f), Std.int(c[1] * f), Std.int(c[2] * f)]; }
+function mixc(a, b, t) { return [Std.int(a[0] + (b[0] - a[0]) * t), Std.int(a[1] + (b[1] - a[1]) * t), Std.int(a[2] + (b[2] - a[2]) * t)]; }
+function txt(x, y, s, c, sc) {
+    col(c);
+    win.text(x, y, s, { scale: sc != null ? sc : 1 });
+}
+function txtC(cx, y, s, c, sc) {
+    let w = s.length * 8 * (sc != null ? sc : 1);
+    txt(cx - Std.int(w / 2), y, s, c, sc);
+}
+function box(x, y, w, h, bg, border) {
+    col(bg);
+    win.fillRect(x, y, w, h);
+    col(border);
+    win.rect(x, y, w, h);
+    win.rect(x + 1, y + 1, w - 2, h - 2);
+}
+function bar(x, y, w, h, v, vmax, c, bg) {
+    col(bg);
+    win.fillRect(x, y, w, h);
+    let f = vmax > 0 ? clamp(v / vmax, 0, 1) : 0;
+    col(c);
+    win.fillRect(x, y, Std.int(w * f), h);
+    col([0, 0, 0], 120);
+    win.rect(x, y, w, h);
+}
+// tile glyph, scale 2 (16x32 cell centred in a 32 wide tile)
+function glyph(sx, sy, ch, c) {
+    col(c);
+    win.text(sx + 8, sy, ch, { scale: 2 });
+}
+function hash2(x, y) {
+    let h = (x * 374761393 + y * 668265263) % 1000003;
+    if h < 0 { h = -h; }
+    return h % 100;
+}
+
+function statusList() {
+    let out = [];
+    let names = { poison: "Poisoned", burn: "Burning", haste: "Hasted", slow: "Slowed", confused: "Confused", blind: "Blind", telepathy: "Telepathic", levitate: "Levitating", ward: "Warded" };
+    for let k of names.keys() { if p.st[k] != null { out.push({ s: names[k], bad: k == "poison" || k == "burn" || k == "slow" || k == "confused" || k == "blind" }); } }
+    return out;
+}
+
+function foodLabel() {
+    if p.food <= 0 { return ["Starving!", CR]; }
+    if p.food < 150 { return ["Weak", CR]; }
+    if p.food < 300 { return ["Hungry", CY]; }
+    if p.food > 1500 { return ["Full", CG]; }
+    return ["Fed", CW];
+}
+
+function drawMap() {
+    camX = clamp(px - Std.int(VW / 2), 0, MW - VW);
+    camY = clamp(py - Std.int(VH / 2), 0, MH - VH);
+    let ox = 0;
+    let oy = 0;
+    if shake > 0 { ox = ri(-3, 3); oy = ri(-3, 3); }
+    let rad = sightRadius();
+    let tele = p.st.telepathy != null;
+    for let vy = 0; vy < VH; vy++ {
+        for let vx = 0; vx < VW; vx++ {
+            let x = camX + vx;
+            let y = camY + vy;
+            let i = y * MW + x;
+            let sx = vx * TILE + ox;
+            let sy = vy * TILE + oy;
+            if !explored[i] { continue; }
+            let t = tiles[i];
+            let vis = visible[i];
+            let base = TCOL[t];
+            let f = 0.42;
+            if vis {
+                let d = Std.Math.sqrt(dist2(x, y, px, py));
+                f = clamp(1.05 - d / (rad + 4), 0.55, 1.0);
+                for let l of lights { if dist2(l[0], l[1], x, y) <= 25 { f = Std.Math.min(1.25, f + 0.18); } }
+            }
+            let c = dimc(base, f);
+            if t == T_FLOOR || t == T_GRASS {
+                let h = hash2(x, y);
+                if h < 25 { c = dimc(base, f * 0.88); }
+                if ((x + y) % 2) == 0 { c = dimc(c, 0.96); }
+            }
+            if t == T_WATER && vis { c = mixc(c, [80, 140, 230], (Std.Math.sin(frameNo * 0.08 + x + y * 0.7) + 1) * 0.12); }
+            if t == T_LAVA && vis { c = mixc(c, [255, 200, 60], (Std.Math.sin(frameNo * 0.1 + x * 1.3 + y) + 1) * 0.15); }
+            col(c);
+            win.fillRect(sx, sy, TILE, TILE);
+            if t == T_WALL {
+                col(dimc(base, f * 0.7));
+                win.fillRect(sx, sy + TILE - 6, TILE, 6);
+                win.fillRect(sx, sy + 15, TILE, 2);
+                win.fillRect(sx + (hash2(x, y) % 2 == 0 ? 10 : 22), sy, 2, 15);
+                win.fillRect(sx + 16, sy + 17, 2, 9);
+            } else if t == T_DOOR || t == T_ODOOR {
+                col(dimc(TGCOL[t], f * 0.7));
+                win.fillRect(sx + 4, sy + 2, 24, 28);
+                col(dimc([30, 20, 10], f));
+                if t == T_ODOOR { win.fillRect(sx + 8, sy + 4, 16, 24); }
+                else { win.fillRect(sx + 14, sy + 2, 2, 28); }
+            } else if TGLYPH[t] != "" {
+                let gc = dimc(TGCOL[t], vis ? 1.0 : 0.5);
+                if t == T_FOUNT && vis { gc = mixc(gc, [255, 255, 255], (Std.Math.sin(frameNo * 0.15) + 1) * 0.2); }
+                glyph(sx, sy, TGLYPH[t], gc);
+            }
+        }
+    }
+    // torches
+    for let l of lights {
+        let vx = l[0] - camX;
+        let vy = l[1] - camY;
+        if vx >= 0 && vy >= 0 && vx < VW && vy < VH && explored[l[1] * MW + l[0]] {
+            let fl = 0.7 + 0.3 * Std.Math.sin(frameNo * 0.3 + l[0] * 2.1);
+            col([255, Std.int(150 + 60 * fl), 40], visible[l[1] * MW + l[0]] ? 255 : 120);
+            win.fillRect(vx * TILE + 13 + ox, vy * TILE + 8 + oy, 6, 12);
+            col([255, 230, 120], visible[l[1] * MW + l[0]] ? 255 : 120);
+            win.fillRect(vx * TILE + 14 + ox, vy * TILE + 6 + oy, 4, 5);
+        }
+    }
+    // traps
+    for let k of traps.keys() {
+        let t = traps[k];
+        if t.known {
+            let parts = k.split(",");
+            let vx = Std.int(parts[0]) - camX;
+            let vy = Std.int(parts[1]) - camY;
+            if vx >= 0 && vy >= 0 && vx < VW && vy < VH { glyph(vx * TILE + ox, vy * TILE + oy, "^", CR); }
+        }
+    }
+    // items
+    for let fi of floorItems {
+        let vx = fi.x - camX;
+        let vy = fi.y - camY;
+        if vx >= 0 && vy >= 0 && vx < VW && vy < VH && visible[fi.y * MW + fi.x] {
+            let ic = itemColor(fi.it);
+            let g = fi.it.id == "coins" ? "$" : ITM[fi.it.id].g;
+            glyph(vx * TILE + ox, vy * TILE + oy, g, ic);
+        }
+    }
+    // monsters
+    for let m of mons {
+        let vx = m.x - camX;
+        let vy = m.y - camY;
+        let seen = visible[m.y * MW + m.x];
+        if vx >= 0 && vy >= 0 && vx < VW && vy < VH && (seen || tele) {
+            let d = MON[m.id];
+            let sx = vx * TILE + ox;
+            let sy = vy * TILE + oy;
+            let mc = d.c;
+            if m.st.sleep != null || m.asleep { mc = dimc(mc, 0.6); }
+            if m.st.burn != null { mc = mixc(mc, [255, 140, 40], 0.5); }
+            if m.st.slow != null { mc = mixc(mc, [120, 180, 255], 0.5); }
+            if m.st.poison != null { mc = mixc(mc, [100, 255, 100], 0.4); }
+            if has(d.f, "boss") { col([255, 60, 60], 70); win.fillRect(sx, sy, TILE, TILE); }
+            glyph(sx, sy, d.g, mc);
+            if m.asleep { txt(sx + 20, sy, "z", CB, 1); }
+            if m.hp < m.maxhp {
+                bar(sx + 3, sy + TILE - 5, TILE - 6, 4, m.hp, m.maxhp, m.hp * 3 < m.maxhp ? CR : CG, [40, 10, 10]);
+            }
+        }
+    }
+    // player
+    {
+        let sx = (px - camX) * TILE + ox;
+        let sy = (py - camY) * TILE + oy;
+        let c = CLS[p.cls].c;
+        col(c, 50);
+        win.fillRect(sx, sy, TILE, TILE);
+        glyph(sx, sy, "@", state == "dead" ? CD : c);
+    }
+}
+
+function drawFx() {
+    for let f of fx {
+        if f.k == "text" {
+            let sx = (f.x - camX) * TILE + 16 - Std.int(f.s.length * 4);
+            let sy = (f.y - camY) * TILE - Std.int((0.9 - f.t) * 30);
+            txt(sx + 1, sy + 1, f.s, [0, 0, 0], 1);
+            txt(sx, sy, f.s, f.c, 1);
+        } else if f.k == "flash" {
+            col(f.c, Std.int(clamp(f.t / 0.25, 0, 1) * 180));
+            win.fillRect((f.x - camX) * TILE, (f.y - camY) * TILE, TILE, TILE);
+        } else if f.k == "bolt" {
+            let n = f.cells.length;
+            for let i = 0; i < n; i++ {
+                let c = f.cells[i];
+                col(f.c, Std.int(clamp(f.t / 0.22, 0, 1) * 220));
+                win.fillCircle((c[0] - camX) * TILE + 16, (c[1] - camY) * TILE + 16, 6 + (i % 2) * 2);
+            }
+        }
+    }
+    if flash > 0 {
+        col(flashCol, Std.int(clamp(flash / 0.25, 0, 1) * 70));
+        win.fillRect(0, 0, PX, LOG_Y);
+    }
+}
+
+function updateFx(dt) {
+    let keep = [];
+    for let f of fx {
+        f.t -= dt;
+        if f.t > 0 { keep.push(f); }
+    }
+    fx = keep;
+    if shake > 0 { shake -= dt; }
+    if flash > 0 { flash -= dt; }
+}
+
+function drawPanel() {
+    col([18, 18, 28]);
+    win.fillRect(PX, 0, WIN_W - PX, WIN_H);
+    col([70, 70, 100]);
+    win.fillRect(PX, 0, 2, WIN_H);
+    let x = PX + 14;
+    let c = CLS[p.cls];
+    txt(x, 8, "DEPTHS OF NOVAC", CY, 1);
+    txt(x, 28, c.n + "  Lv " + p.lvl, c.c, 2);
+    txt(x, 64, "Floor " + depth + "/" + MAXDEPTH + "   Turn " + turn, CB, 1);
+    txt(x, 90, "HP " + p.hp + "/" + p.maxhp, p.hp * 3 < p.maxhp ? CR : CW, 1);
+    bar(x + 110, 92, 150, 12, p.hp, p.maxhp, p.hp * 3 < p.maxhp ? [220, 50, 50] : [60, 200, 80], [50, 20, 20]);
+    txt(x, 110, "EN " + p.mp + "/" + p.maxmp, CB, 1);
+    bar(x + 110, 112, 150, 12, p.mp, p.maxmp, [70, 120, 255], [20, 25, 55]);
+    txt(x, 130, "XP " + p.xp + "/" + xpNeed(p.lvl), CP, 1);
+    bar(x + 110, 132, 150, 12, p.xp, xpNeed(p.lvl), [190, 100, 240], [40, 20, 55]);
+    txt(x, 154, "STR " + pStr() + "  DEX " + pDex() + "  INT " + p.int, CW, 1);
+    txt(x, 172, "Armor " + armorValue() + "   Gold " + p.coins, CY, 1);
+    let fl = foodLabel();
+    txt(x, 190, "Hunger: " + fl[0], fl[1], 1);
+    let sl = statusList();
+    let yy = 210;
+    let xx = x;
+    for let s of sl {
+        txt(xx, yy, s.s, s.bad ? CR : CG, 1);
+        xx += (s.s.length + 1) * 8;
+        if xx > WIN_W - 90 { xx = x; yy += 16; }
+    }
+    // equipment
+    txt(x, 244, "- Equipment -", CD, 1);
+    let slots = ["weapon", "armor", "shield", "ring", "amulet"];
+    for let i = 0; i < slots.length; i++ {
+        let it = p.eq[slots[i]];
+        let lab = slots[i].substring(0, 1).toUpperCase() + slots[i].substring(1, 3) + ": ";
+        txt(x, 262 + i * 16, lab, CD, 1);
+        if it != null { txt(x + 40, 262 + i * 16, itemName(it).substring(0, 27), itemColor(it), 1); }
+        else { txt(x + 40, 262 + i * 16, "-", CD, 1); }
+    }
+    txt(x, 350, "- Pack (" + p.inv.length + "/26) -", CD, 1);
+    let shown = 0;
+    for let it of p.inv {
+        if shown < 9 {
+            glyph2(x, 368 + shown * 16, ITM[it.id].g, itemColor(it));
+            txt(x + 12, 368 + shown * 16, itemName(it).substring(0, 30), itemColor(it), 1);
+        }
+        shown++;
+    }
+    if shown > 9 { txt(x, 368 + 9 * 16, "... and " + (shown - 9) + " more (i)", CD, 1); }
+    drawMinimap();
+}
+
+function glyph2(x, y, g, c) { col(c); win.text(x, y, g, { scale: 1 }); }
+
+function drawMinimap() {
+    let mx = PX + 16;
+    let my = WIN_H - 4 * MH - 14;
+    col([0, 0, 0]);
+    win.fillRect(mx - 2, my - 2, MW * 4 + 4, MH * 4 + 4);
+    for let y = 0; y < MH; y++ {
+        for let x = 0; x < MW; x++ {
+            let i = y * MW + x;
+            if explored[i] {
+                let t = tiles[i];
+                let c = TCOL[t];
+                if t == T_WALL { c = [44, 46, 64]; }
+                else if t == T_FLOOR || t == T_GRASS { c = [100, 100, 124]; }
+                if t == T_DOWN || t == T_UP { c = [255, 235, 120]; }
+                col(c);
+                win.fillRect(mx + x * 4, my + y * 4, 4, 4);
+            }
+        }
+    }
+    for let m of mons { if visible[m.y * MW + m.x] { col(CR); win.fillRect(mx + m.x * 4, my + m.y * 4, 4, 4); } }
+    col([255, 255, 255]);
+    win.fillRect(mx + px * 4 - 1, my + py * 4 - 1, 6, 6);
+    col([90, 90, 130]);
+    win.rect(mx + camX * 4, my + camY * 4, VW * 4, VH * 4);
+}
+
+function drawLog() {
+    col([10, 10, 16]);
+    win.fillRect(0, LOG_Y, PX, WIN_H - LOG_Y);
+    col([70, 70, 100]);
+    win.fillRect(0, LOG_Y, PX, 2);
+    let n = 8;
+    let start = Std.Math.max(0, msgs.length - n);
+    for let i = start; i < msgs.length; i++ {
+        let m = msgs[i];
+        let age = msgs.length - 1 - i;
+        let f = age == 0 ? 1.0 : (age < 3 ? 0.85 : 0.6);
+        txt(10, LOG_Y + 10 + (i - start) * 17, m.s.substring(0, 94), dimc(m.c, f), 1);
+    }
+}
+
+function describeAt(x, y) {
+    let lines = [];
+    if !inb(x, y) || !explored[y * MW + x] { return ["Unexplored."]; }
+    let vis = visible[y * MW + x];
+    if vis || p.st.telepathy != null {
+        let m = monAt(x, y);
+        if m != null {
+            let d = MON[m.id];
+            lines.push(cap(d.n) + (m.asleep ? " (asleep)" : "") + "  HP " + m.hp + "/" + m.maxhp);
+            lines.push(d.rdesc != null ? d.rdesc : "A dangerous creature.");
+            let fl = [];
+            for let f of d.f { if f != "nodoor" { fl.push(f); } }
+            if fl.length > 0 { lines.push("Traits: " + fl.join(", ")); }
+            lines.push("Attack " + d.d[0] + "-" + d.d[1] + ", speed " + d.spd);
+        }
+    }
+    if vis {
+        for let fi of floorItems { if fi.x == x && fi.y == y { lines.push("On the floor: " + itemName(fi.it)); } }
+    }
+    let tn = ["Stone wall", "Stone floor", "Closed door", "Open door", "Stairs down", "Stairs up", "Deep water", "Fountain", "Altar", "Chest", "Grass", "Rubble", "Lava", "Opened chest"];
+    lines.push(tn[tileAt(x, y)]);
+    let tr = traps[x + "," + y];
+    if tr != null && tr.known { lines.push("A known " + tr.k + " trap."); }
+    if x == px && y == py { lines.push("That's you."); }
+    return lines;
+}
+
+function drawTargeting() {
+    // path
+    let cells = lineCells(px, py, cursor.x, cursor.y);
+    for let c of cells {
+        col([255, 255, 120], 90);
+        win.fillRect((c[0] - camX) * TILE + 8, (c[1] - camY) * TILE + 8, 16, 16);
+    }
+    let sx = (cursor.x - camX) * TILE;
+    let sy = (cursor.y - camY) * TILE;
+    let pulse = 160 + Std.int(80 * Std.Math.sin(frameNo * 0.25));
+    col([255, 255, 255], pulse);
+    win.rect(sx, sy, TILE, TILE);
+    win.rect(sx + 1, sy + 1, TILE - 2, TILE - 2);
+    let info = describeAt(cursor.x, cursor.y);
+    let h = 22 + info.length * 17;
+    box(8, 8, 420, h, [10, 10, 22], [120, 120, 180]);
+    txt(18, 14, tgt.look ? "LOOK  (arrows move, Tab cycles, Esc exits)" : tgt.prompt + "  (Enter confirms, Esc cancels)", CY, 1);
+    for let i = 0; i < info.length; i++ { txt(18, 32 + i * 17, info[i].substring(0, 50), i == 0 ? CW : CD, 1); }
+}
+
+function drawPlay() {
+    col([0, 0, 0]);
+    win.fillRect(0, 0, PX, LOG_Y);
+    drawMap();
+    drawFx();
+    drawPanel();
+    drawLog();
+    if state == "target" { drawTargeting(); }
+}
+
+// ============================================================================
+//  SAVE / LOAD / HIGH SCORES
+// ============================================================================
+let LET = "abcdefghijklmnopqrstuvwxyz";
+function letterIndex(k) {
+    if k.length != 1 { return -1; }
+    for let i = 0; i < 26; i++ { if LET.substring(i, i + 1) == k { return i; } }
+    return -1;
+}
+function savePath() { return Std.FileSystem.Join(saveDir, "save.json"); }
+function scorePath() { return Std.FileSystem.Join(saveDir, "scores.json"); }
+
+function checkSave() {
+    hasSave = false;
+    try { hasSave = Std.FileSystem.Exists(savePath()); } catch e { hasSave = false; }
+}
+
+function deleteSave() {
+    try { if Std.FileSystem.Exists(savePath()) { Std.FileSystem.Remove(savePath()); } } catch e { }
+    hasSave = false;
+}
+
+function saveGame() {
+    try {
+        saveLevel();
+        let recent = msgs.slice(Std.Math.max(0, msgs.length - 40));
+        let data = { v: 1, p: p, known: known, APP: APP, turn: turn, depth: depth, px: px, py: py, levels: levels, msgs: recent, uid: uidCounter };
+        Std.FileSystem.CreateDirectories(saveDir);
+        Std.FileSystem.WriteFile(savePath(), Std.JSON.stringify(data));
+        hasSave = true;
+        return true;
+    } catch e {
+        msg("Could not save: " + e, CR);
+        return false;
+    }
+}
+
+function loadGame() {
+    try {
+        if !Std.FileSystem.Exists(savePath()) { return false; }
+        let d = Std.JSON.parse(Std.FileSystem.ReadFile(savePath()));
+        p = d.p;
+        known = d.known;
+        APP = d.APP;
+        turn = d.turn;
+        depth = d.depth;
+        px = d.px;
+        py = d.py;
+        levels = d.levels;
+        msgs = d.msgs;
+        uidCounter = d.uid;
+        let lv = levels["" + depth];
+        tiles = lv.tiles;
+        explored = lv.explored;
+        traps = lv.traps;
+        lights = lv.lights;
+        mons = lv.mons;
+        floorItems = lv.floorItems;
+        upPos = lv.upPos;
+        downPos = lv.downPos;
+        fx = [];
+        autoPath = [];
+        resting = 0;
+        seenMons = {};
+        distValid = false;
+        computeFov(px, py, sightRadius());
+        msg("Welcome back to the Depths.", CY);
+        state = "play";
+        dirty = true;
+        return true;
+    } catch e {
+        Std.println("load failed: " + e);
+        return false;
+    }
+}
+
+function loadScores() {
+    scoreList = [];
+    try {
+        if Std.FileSystem.Exists(scorePath()) { scoreList = Std.JSON.parse(Std.FileSystem.ReadFile(scorePath())); }
+    } catch e { scoreList = []; }
+}
+
+function calcScore(won) {
+    return p.coins + p.maxDepth * 100 + p.lvl * 50 + p.kills * 5 + (won ? 2000 : 0);
+}
+
+function recordScore(won) {
+    p.score = calcScore(won);
+    deleteSave();
+    loadScores();
+    let entry = { cls: p.cls, score: p.score, depth: p.maxDepth, lvl: p.lvl, turn: turn, kills: p.kills, won: won, cause: won ? "escaped with the Amulet" : p.cause };
+    let list = [];
+    let placed = false;
+    for let s of scoreList {
+        if !placed && entry.score > s.score { list.push(entry); placed = true; }
+        list.push(s);
+    }
+    if !placed { list.push(entry); }
+    p.rank = 0;
+    for let i = 0; i < list.length; i++ { if list[i].score == entry.score && list[i].turn == entry.turn { p.rank = i + 1; } }
+    scoreList = list.slice(0, 10);
+    try {
+        Std.FileSystem.CreateDirectories(saveDir);
+        Std.FileSystem.WriteFile(scorePath(), Std.JSON.stringify(scoreList));
+    } catch e { }
+}
+
+// ============================================================================
+//  MENU SCREENS
+// ============================================================================
+function shade() {
+    col([0, 0, 0], 170);
+    win.fillRect(0, 0, WIN_W, WIN_H);
+}
+
+function drawTitle() {
+    col([10, 8, 18]);
+    win.fillRect(0, 0, WIN_W, WIN_H);
+    // drifting embers
+    for let i = 0; i < 60; i++ {
+        let x = (i * 97 + frameNo * (1 + i % 3)) % WIN_W;
+        let y = WIN_H - ((i * 53 + frameNo * (1 + i % 4)) % WIN_H);
+        col([255, 120 + (i * 7) % 100, 40], 60 + (i * 13) % 120);
+        win.fillRect(x, y, 2 + i % 3, 2 + i % 3);
+    }
+    // dungeon arch
+    for let i = 0; i < 9; i++ {
+        col(dimc([72, 76, 98], 0.25 + i * 0.05));
+        win.rect(280 + i * 24, 40 + i * 20, 496 - i * 48, 600 - i * 20);
+    }
+    let pulse = 0.8 + 0.2 * Std.Math.sin(frameNo * 0.05);
+    txtC(WIN_W / 2, 90, "DEPTHS", dimc([255, 215, 100], pulse), 8);
+    txtC(WIN_W / 2, 230, "OF NOVAC", dimc([255, 120, 70], pulse), 8);
+    txtC(WIN_W / 2, 350, "a roguelike for the Novac SDL kit", CD, 1);
+    let opts = titleOptions();
+    for let i = 0; i < opts.length; i++ {
+        let sel = i == menuSel;
+        txtC(WIN_W / 2, 400 + i * 40, (sel ? "> " : "  ") + opts[i] + (sel ? " <" : "  "), sel ? CY : CW, 2);
+    }
+    txtC(WIN_W / 2, 650, "Up/Down + Enter   |   Descend 10 floors, find the Amulet of Novac", CD, 1);
+}
+
+function titleOptions() {
+    let o = ["New Game"];
+    if hasSave { o.push("Continue"); }
+    o.push("High Scores");
+    o.push("Watch the Bot");
+    o.push("Quit");
+    return o;
+}
+
+function drawClassSelect() {
+    col([10, 8, 18]);
+    win.fillRect(0, 0, WIN_W, WIN_H);
+    txtC(WIN_W / 2, 40, "CHOOSE YOUR HERO", CY, 4);
+    let ids = ["warrior", "rogue", "mage"];
+    for let i = 0; i < 3; i++ {
+        let c = CLS[ids[i]];
+        let x = 60 + i * 330;
+        let sel = i == menuSel;
+        box(x, 140, 300, 440, sel ? [30, 30, 54] : [18, 18, 30], sel ? c.c : [70, 70, 100]);
+        txtC(x + 150, 170, "" + (i + 1), CD, 2);
+        txtC(x + 150, 210, "@", c.c, 6);
+        txtC(x + 150, 320, c.n, c.c, 3);
+        txt(x + 24, 370, "HP  " + c.hp, CG, 1);
+        txt(x + 24, 390, "EN  " + c.mp, CB, 1);
+        txt(x + 24, 410, "STR " + c.str + "  DEX " + c.dex + "  INT " + c.int, CW, 1);
+        // wrapped description
+        let words = c.desc.split(" ");
+        let line = "";
+        let yy = 450;
+        for let w of words {
+            if (line + w).length > 34 { txt(x + 24, yy, line, CD, 1); yy += 18; line = ""; }
+            line += w + " ";
+        }
+        txt(x + 24, yy, line, CD, 1);
+    }
+    txtC(WIN_W / 2, 620, "Left/Right or 1-3 to choose, Enter to begin, Esc to go back", CD, 1);
+}
+
+function drawScores() {
+    col([10, 8, 18]);
+    win.fillRect(0, 0, WIN_W, WIN_H);
+    txtC(WIN_W / 2, 40, "HALL OF HEROES", CY, 4);
+    if scoreList.length == 0 { txtC(WIN_W / 2, 300, "No heroes have entered the Depths yet.", CD, 2); }
+    for let i = 0; i < scoreList.length; i++ {
+        let s = scoreList[i];
+        let c = s.won ? CY : CW;
+        let y = 130 + i * 48;
+        txt(70, y, (i + 1) + ".", CD, 2);
+        txt(130, y, cap(s.cls) + " Lv" + s.lvl, CLS[s.cls].c, 2);
+        txt(420, y, "" + s.score, c, 2);
+        txt(560, y, "floor " + s.depth, CB, 1);
+        txt(560, y + 18, s.kills + " kills, " + s.turn + " turns", CD, 1);
+        txt(700, y + 2, ("" + s.cause).substring(0, 36), s.won ? CY : CR, 1);
+    }
+    txtC(WIN_W / 2, 660, "Press Enter or Esc to go back", CD, 1);
+}
+
+function wrapLines(s, width) {
+    let words = s.split(" ");
+    let out = [];
+    let line = "";
+    for let w of words {
+        if (line.length + w.length + 1 > width) { out.push(line); line = ""; }
+        line += (line == "" ? "" : " ") + w;
+    }
+    if line != "" { out.push(line); }
+    return out;
+}
+
+let HELP = [
+    ["MOVEMENT", "Arrows / h j k l / y u b n : move or attack (diagonals: y u b n)", "Click a tile : travel there (adjacent = step or attack)", "Right-click a tile : look at it", "o : auto-explore    > / < : travel to or use stairs", "Enter : use stairs you stand on    g : pick up", "r : rest until healed    z / . / Space : wait a turn"],
+    ["ITEMS", "i : inventory (press an item letter for actions)", "q quaff  e eat  v read  a zap wand  w equip", "t throw  d drop  f fire your bow (arrows)", "In the inventory press 1-5 to take off weapon, armor, shield, ring, amulet", "Unknown potions and scrolls are identified by use.", "Rings and wands reveal themselves when used."],
+    ["SKILLS & MORE", "c : class skills (cost energy, unlocked by level)", "x : look around (Tab cycles monsters)", "Esc : pause menu (save and quit from there)", "? or F1 : this help", "Targeting: arrows move cursor, Tab cycles foes, Enter fires", "Fountains: walk into them. Altars: walk into them. Chests too."],
+    ["DANGERS", "Hunger: eat rations before you starve.", "Traps are hidden until you search or stumble on them.", "Goblin King on floor 5, Ancient Dragon on floor 10.", "Bosses do not follow you up and down stairs.", "Adjacent awake monsters follow you on the stairs!", "Death is permanent. Your score is saved to the Hall of Heroes."]
+];
+
+function drawHelp() {
+    shade();
+    box(90, 60, 876, 600, [14, 14, 26], [140, 140, 200]);
+    let pg = HELP[helpPage];
+    txtC(WIN_W / 2, 84, "HELP  (" + (helpPage + 1) + "/" + HELP.length + ")  -  " + pg[0], CY, 2);
+    for let i = 1; i < pg.length; i++ { txt(130, 150 + (i - 1) * 40, pg[i], CW, 1); }
+    txtC(WIN_W / 2, 620, "Left/Right: page     Esc: close", CD, 1);
+}
+
+function invFilter(mode) {
+    let out = [];
+    for let i = 0; i < p.inv.length; i++ {
+        let t = ITM[p.inv[i].id].t;
+        let ok = true;
+        if mode == "quaff" { ok = t == "potion"; }
+        else if mode == "eat" { ok = t == "food"; }
+        else if mode == "read" { ok = t == "scroll"; }
+        else if mode == "zap" { ok = t == "wand"; }
+        else if mode == "equip" { ok = t == "weapon" || t == "armor" || t == "shield" || t == "ring" || t == "amulet"; }
+        if ok { out.push(i); }
+    }
+    return out;
+}
+
+function itemInfo(it) {
+    let d = ITM[it.id];
+    let t = d.t;
+    if t == "weapon" {
+        let s = "Damage " + d.d[0] + "-" + d.d[1] + ", accuracy " + (d.acc >= 0 ? "+" : "") + d.acc + ", needs STR " + d.str + ".";
+        if d.bow { s = "Fires arrows (f). Needs STR " + d.str + "."; }
+        return s;
+    }
+    if t == "armor" || t == "shield" { return "Armor +" + d.ac + ", needs STR " + d.str + "."; }
+    if t == "food" { return "Restores " + d.food + " nutrition."; }
+    if t == "ammo" { return "Arrows: fire with a bow (f) or throw them."; }
+    if t == "potion" { return known[it.id] ? "A potion of " + d.n + "." : "Unknown. Drink it to find out... or throw it."; }
+    if t == "scroll" { return known[it.id] ? "A scroll of " + d.n + "." : "Unknown. Reading it is a gamble."; }
+    if t == "wand" { return known[it.id] ? "Zap at a target. Charges: " + (it.iden ? it.ch : "?") : "Unknown wand. Zap it to learn what it does."; }
+    if t == "ring" { return "A ring. Equip it to find out what it does."; }
+    if t == "amulet" { return "The Amulet of Novac!"; }
+    return "";
+}
+
+function drawInventory() {
+    shade();
+    box(70, 40, 916, 640, [14, 14, 26], [140, 140, 200]);
+    let titles = { browse: "INVENTORY", quaff: "QUAFF which potion?", eat: "EAT what?", read: "READ which scroll?", zap: "ZAP which wand?", equip: "EQUIP what?", throw: "THROW what?", drop: "DROP what?" };
+    txt(96, 58, titles[invMode], CY, 2);
+    txt(700, 64, "Pack " + p.inv.length + "/26", CD, 1);
+    let list = invFilter(invMode);
+    if list.length == 0 { txt(110, 120, "Nothing suitable.", CD, 2); }
+    for let k = 0; k < list.length; k++ {
+        let i = list[k];
+        let it = p.inv[i];
+        let y = 100 + k * 20;
+        if k == invSel { col([40, 40, 80]); win.fillRect(90, y - 2, 560, 20); }
+        txt(100, y, LET.substring(i, i + 1) + ")", CY, 1);
+        txt(132, y, ITM[it.id].g, itemColor(it), 1);
+        txt(160, y, itemName(it).substring(0, 48), itemColor(it), 1);
+    }
+    // equipment column
+    txt(690, 100, "Equipped", CD, 1);
+    let slots = ["weapon", "armor", "shield", "ring", "amulet"];
+    for let i = 0; i < 5; i++ {
+        let it = p.eq[slots[i]];
+        txt(690, 124 + i * 40, (i + 1) + " " + cap(slots[i]), CD, 1);
+        if it != null { txt(690, 142 + i * 40, itemName(it).substring(0, 34), itemColor(it), 1); }
+        else { txt(690, 142 + i * 40, "-", CD, 1); }
+    }
+    txt(690, 340, "Armor " + armorValue(), CW, 1);
+    txt(690, 360, "Gold " + p.coins, CY, 1);
+    if list.length > 0 && invSel < list.length {
+        let it = p.inv[list[invSel]];
+        let lines = wrapLines(itemInfo(it), 56);
+        for let i = 0; i < lines.length; i++ { txt(100, 600 + i * 16, lines[i], CD, 1); }
+    }
+    txt(96, 652, "Letter/Enter: choose   Up/Down: move   Esc: close", CD, 1);
+    if itemMenu != null {
+        let h = 40 + itemMenu.opts.length * 24;
+        box(330, 200, 340, h, [24, 24, 48], [220, 220, 120]);
+        txt(346, 212, itemName(itemMenu.it).substring(0, 36), itemColor(itemMenu.it), 1);
+        for let i = 0; i < itemMenu.opts.length; i++ {
+            let sel = i == itemMenu.sel;
+            txt(346, 240 + i * 24, (sel ? "> " : "  ") + (i + 1) + ". " + itemMenu.opts[i][0], sel ? CY : CW, 1);
+        }
+    }
+}
+
+function drawSkills() {
+    shade();
+    box(170, 100, 716, 520, [14, 14, 26], [140, 140, 200]);
+    txt(196, 118, "SKILLS  (" + p.mp + "/" + p.maxmp + " energy)", CY, 2);
+    let y = 170;
+    let i = 0;
+    for let a of ABIL {
+        if a.cls == p.cls {
+            let ok = a.lvl <= p.lvl;
+            let sel = i == menuSel;
+            if sel { col([40, 40, 80]); win.fillRect(186, y - 4, 684, 44); }
+            txt(200, y, LET.substring(i, i + 1) + ") " + a.n, ok ? (p.mp >= a.cost ? CW : CD) : dimc(CD, 0.6), 2);
+            txt(560, y + 2, ok ? "cost " + a.cost : "Lv " + a.lvl, ok ? CB : CD, 1);
+            txt(220, y + 24, a.d, CD, 1);
+            y += 50;
+            i++;
+        }
+    }
+    txt(196, 590, "Letter/Enter: use   Esc: close", CD, 1);
+}
+
+function pauseOptions() { return ["Resume", "Save and Quit to Title", "Help", "Abandon Run"]; }
+
+function drawPause() {
+    shade();
+    box(380, 200, 296, 240, [14, 14, 26], [140, 140, 200]);
+    txtC(WIN_W / 2, 220, "PAUSED", CY, 3);
+    let o = pauseOptions();
+    for let i = 0; i < o.length; i++ {
+        let sel = i == menuSel;
+        txtC(WIN_W / 2, 290 + i * 34, (sel ? "> " : "  ") + o[i], sel ? CY : CW, 1);
+    }
+}
+
+function drawEnd() {
+    shade();
+    let won = state == "win";
+    box(250, 90, 556, 540, [14, 10, 20], won ? [255, 215, 90] : [190, 60, 60]);
+    txtC(WIN_W / 2, 116, won ? "VICTORY!" : "YOU DIED", won ? CY : CR, 5);
+    txtC(WIN_W / 2, 190, won ? "You escaped the Depths with the Amulet of Novac." : "Killed by " + p.cause + " on floor " + depth, CW, 1);
+    let y = 240;
+    let rows = [["Class", cap(p.cls) + "  (level " + p.lvl + ")"], ["Deepest floor", "" + p.maxDepth], ["Turns", "" + turn], ["Monsters slain", "" + p.kills], ["Gold", "" + p.coins], ["SCORE", "" + p.score]];
+    for let r of rows {
+        txt(300, y, r[0], CD, 2);
+        txt(560, y, r[1], r[0] == "SCORE" ? CY : CW, 2);
+        y += 40;
+    }
+    if p.rank != null && p.rank > 0 && p.rank <= 10 { txtC(WIN_W / 2, 500, "You are #" + p.rank + " in the Hall of Heroes!", CG, 2); }
+    txtC(WIN_W / 2, 560, "Enter: title screen     H: high scores", CD, 1);
+}
+
+// ============================================================================
+//  TARGETING / ACTIONS
+// ============================================================================
+function startTarget(o) {
+    tgt = o;
+    let best = null;
+    let bd = 99999;
+    for let m of mons {
+        if isVis(m.x, m.y) {
+            let d = dist2(m.x, m.y, px, py);
+            if d < bd && (o.look || o.range == null || cheb(m.x, m.y, px, py) <= o.range) { bd = d; best = m; }
+        }
+    }
+    cursor = best != null ? { x: best.x, y: best.y } : { x: px, y: py };
+    state = "target";
+    dirty = true;
+}
+
+function cycleTarget() {
+    let list = [];
+    for let m of mons { if isVis(m.x, m.y) { list.push(m); } }
+    if list.length == 0 { return; }
+    // order by distance (simple selection sort)
+    for let i = 0; i < list.length; i++ {
+        for let j = i + 1; j < list.length; j++ {
+            if dist2(list[j].x, list[j].y, px, py) < dist2(list[i].x, list[i].y, px, py) {
+                let tmp = list[i]; list[i] = list[j]; list[j] = tmp;
+            }
+        }
+    }
+    let at = -1;
+    for let i = 0; i < list.length; i++ { if list[i].x == cursor.x && list[i].y == cursor.y { at = i; } }
+    let nx = list[(at + 1) % list.length];
+    cursor = { x: nx.x, y: nx.y };
+}
+
+function confirmTarget() {
+    if tgt.look { return; }
+    if tgt.range != null && cheb(px, py, cursor.x, cursor.y) > tgt.range { msg("That is out of range.", CD); return; }
+    let cb = tgt.cb;
+    state = "play";
+    tgt = null;
+    cb(cursor.x, cursor.y);
+}
+
+function openInv(mode) {
+    invMode = mode;
+    invSel = 0;
+    itemMenu = null;
+    if mode != "browse" && invFilter(mode).length == 0 {
+        msg("You have nothing to " + mode + ".", CD);
+        return;
+    }
+    state = "inv";
+    dirty = true;
+}
+
+function chooseItem(it, mode) {
+    state = "play";
+    itemMenu = null;
+    if mode == "quaff" { quaffItem(it); }
+    else if mode == "eat" { eatItem(it); }
+    else if mode == "read" { readScroll(it); }
+    else if mode == "equip" { equipItem(it); }
+    else if mode == "drop" { dropItem(it); }
+    else if mode == "throw" { startTarget({ range: 9, prompt: "Throw where?", cb: (x, y) => throwItem(it, x, y) }); }
+    else if mode == "zap" { startTarget({ range: 10, prompt: "Zap at?", cb: (x, y) => zapWand(it, x, y) }); }
+    dirty = true;
+}
+
+function itemMenuOptions(it) {
+    let t = ITM[it.id].t;
+    let o = [];
+    if t == "potion" { o.push(["Quaff", "quaff"]); }
+    if t == "scroll" { o.push(["Read", "read"]); }
+    if t == "food" { o.push(["Eat", "eat"]); }
+    if t == "wand" { o.push(["Zap", "zap"]); }
+    if t == "weapon" || t == "armor" || t == "shield" || t == "ring" || t == "amulet" { o.push(["Equip", "equip"]); }
+    if t != "amulet" { o.push(["Throw", "throw"]); }
+    o.push(["Drop", "drop"]);
+    return o;
+}
+
+function castSkill(a) {
+    if a.lvl > p.lvl { msg("You have not learned that yet.", CD); return; }
+    if p.mp < a.cost { msg("Not enough energy (" + a.cost + " needed).", CR); return; }
+    state = "play";
+    if a.tg == "none" { castAbility(a, px, py); return; }
+    if a.tg == "adj" {
+        let adj = [];
+        for let m of mons { if cheb(m.x, m.y, px, py) <= 1 { adj.push(m); } }
+        if adj.length == 0 { msg("No enemy next to you.", CD); return; }
+        if adj.length == 1 { castAbility(a, adj[0].x, adj[0].y); return; }
+        startTarget({ range: 1, prompt: a.n + ": which foe?", cb: (x, y) => castAbility(a, x, y) });
+        return;
+    }
+    startTarget({ range: a.rng, prompt: a.n + ": target?", cb: (x, y) => castAbility(a, x, y) });
+}
+
+function doPickup() {
+    if pickupHere() { endTurn(100); }
+    else { msg("There is nothing here to pick up.", CD); }
+}
+
+function stairsKey(dir) {
+    let t = tileAt(px, py);
+    if (dir == "down" && t == T_DOWN) || (dir == "up" && t == T_UP) { useStairs(dir); return; }
+    let target = dir == "down" ? downPos : upPos;
+    if dir == "up" && depth == 1 { msg("The way up is sealed until you hold the Amulet.", CD); return; }
+    if explored[target[1] * MW + target[0]] { travelTo(target[0], target[1]); }
+    else { msg("You have not found the stairs " + dir + " yet.", CD); }
+}
+
+function interactHere() {
+    let t = tileAt(px, py);
+    if t == T_DOWN || t == T_UP { useStairs("any"); return; }
+    let got = false;
+    for let fi of floorItems { if fi.x == px && fi.y == py { got = true; } }
+    if got { doPickup(); return; }
+    msg("Nothing to do here.", CD);
+}
+
+function newRun(cid) {
+    newGame(cid);
+    loadScores();
+    menuSel = 0;
+}
+
+function startDemo() {
+    demo = true;
+    newRun(pick(["warrior", "rogue", "mage"]));
+}
+
+// ============================================================================
+//  INPUT
+// ============================================================================
+let DIRS = { Left: [-1, 0], Right: [1, 0], Up: [0, -1], Down: [0, 1], h: [-1, 0], l: [1, 0], k: [0, -1], j: [0, 1], y: [-1, -1], u: [1, -1], b: [-1, 1], n: [1, 1] };
+
+function keyPlay(key, shift) {
+    autoPath = [];
+    resting = 0;
+    let d = DIRS[key];
+    if d != null { tryMove(d[0], d[1]); return; }
+    if key == "Escape" { state = "pause"; menuSel = 0; return; }
+    if key == "i" { openInv("browse"); return; }
+    if key == "q" { openInv("quaff"); return; }
+    if key == "e" { openInv("eat"); return; }
+    if key == "v" { openInv("read"); return; }
+    if key == "a" { openInv("zap"); return; }
+    if key == "w" { openInv("equip"); return; }
+    if key == "t" { openInv("throw"); return; }
+    if key == "d" { openInv("drop"); return; }
+    if key == "c" { state = "skills"; menuSel = 0; return; }
+    if key == "f" {
+        if p.eq.weapon == null || !ITM[p.eq.weapon.id].bow { msg("You need a bow equipped to fire.", CD); return; }
+        startTarget({ range: 10, prompt: "Fire at?", cb: (x, y) => fireBow(x, y) });
+        return;
+    }
+    if key == "x" { startTarget({ look: true }); return; }
+    if key == "g" || (key == "," && !shift) { doPickup(); return; }
+    if key == "r" { restUntilBetter(); return; }
+    if key == "z" || key == "Space" || (key == "." && !shift) || key == "s" { waitTurn(); return; }
+    if key == "o" { msg("You explore...", CD); if autoExplore() { autoStep(); } return; }
+    if key == ">" || (key == "." && shift) { stairsKey("down"); return; }
+    if key == "<" || (key == "," && shift) { stairsKey("up"); return; }
+    if key == "Return" { interactHere(); return; }
+    if key == "?" || key == "F1" || (key == "/" && shift) { state = "help"; helpPage = 0; return; }
+}
+
+function keyTarget(key, shift) {
+    let d = DIRS[key];
+    if d != null { cursor = { x: clamp(cursor.x + d[0], 0, MW - 1), y: clamp(cursor.y + d[1], 0, MH - 1) }; return; }
+    if key == "Escape" || key == "x" && tgt.look { state = "play"; tgt = null; return; }
+    if key == "Tab" { cycleTarget(); return; }
+    if key == "Return" || key == "Space" || key == "f" || key == "t" { if tgt.look { state = "play"; tgt = null; } else { confirmTarget(); } return; }
+}
+
+function keyInv(key, shift) {
+    if itemMenu != null {
+        if key == "Escape" { itemMenu = null; return; }
+        if key == "Up" || key == "k" { itemMenu.sel = (itemMenu.sel + itemMenu.opts.length - 1) % itemMenu.opts.length; return; }
+        if key == "Down" || key == "j" { itemMenu.sel = (itemMenu.sel + 1) % itemMenu.opts.length; return; }
+        let n = Std.int(key.length == 1 && key >= "1" && key <= "9" ? key : "0");
+        if n >= 1 && n <= itemMenu.opts.length { itemMenu.sel = n - 1; key = "Return"; }
+        if key == "Return" { chooseItem(itemMenu.it, itemMenu.opts[itemMenu.sel][1]); }
+        return;
+    }
+    let list = invFilter(invMode);
+    if key == "Escape" || key == "i" && invMode == "browse" { state = "play"; return; }
+    if invMode == "browse" {
+        let slots = ["weapon", "armor", "shield", "ring", "amulet"];
+        for let i = 0; i < 5; i++ {
+            if key == "" + (i + 1) {
+                if p.eq[slots[i]] != null { state = "play"; unequipSlot(slots[i]); }
+                return;
+            }
+        }
+    }
+    if key == "Up" || key == "k" { if list.length > 0 { invSel = (invSel + list.length - 1) % list.length; } return; }
+    if key == "Down" || key == "j" { if list.length > 0 { invSel = (invSel + 1) % list.length; } return; }
+    let pickIdx = -1;
+    if key == "Return" && list.length > 0 { pickIdx = list[invSel]; }
+    let li = letterIndex(key);
+    if li >= 0 && li < p.inv.length && has(list, li) { pickIdx = li; }
+    if pickIdx >= 0 {
+        let it = p.inv[pickIdx];
+        if invMode == "browse" { itemMenu = { it: it, opts: itemMenuOptions(it), sel: 0 }; }
+        else { chooseItem(it, invMode); }
+    }
+}
+
+function keySkills(key, shift) {
+    let mine = [];
+    for let a of ABIL { if a.cls == p.cls { mine.push(a); } }
+    if key == "Escape" || key == "c" { state = "play"; return; }
+    if key == "Up" || key == "k" { menuSel = (menuSel + mine.length - 1) % mine.length; return; }
+    if key == "Down" || key == "j" { menuSel = (menuSel + 1) % mine.length; return; }
+    let li = letterIndex(key);
+    if li >= 0 && li < mine.length { castSkill(mine[li]); return; }
+    if key == "Return" { castSkill(mine[menuSel]); }
+}
+
+function keyPause(key, shift) {
+    let o = pauseOptions();
+    if key == "Escape" { state = "play"; return; }
+    if key == "Up" || key == "k" { menuSel = (menuSel + o.length - 1) % o.length; return; }
+    if key == "Down" || key == "j" { menuSel = (menuSel + 1) % o.length; return; }
+    if key == "Return" {
+        if menuSel == 0 { state = "play"; }
+        else if menuSel == 1 { if saveGame() { state = "title"; menuSel = 0; checkSave(); } }
+        else if menuSel == 2 { state = "help"; helpPage = 0; }
+        else { recordScoreAbandon(); }
+    }
+}
+
+function recordScoreAbandon() {
+    p.cause = "abandoning the quest";
+    finalMsg = "abandoned the quest";
+    state = "dead";
+    recordScore(false);
+    msg("You abandon your quest.", CR);
+}
+
+function keyTitle(key, shift) {
+    let o = titleOptions();
+    if key == "Up" || key == "k" { menuSel = (menuSel + o.length - 1) % o.length; return; }
+    if key == "Down" || key == "j" { menuSel = (menuSel + 1) % o.length; return; }
+    if key == "Return" || key == "Space" {
+        let c = o[menuSel];
+        if c == "New Game" { state = "class"; menuSel = 0; }
+        else if c == "Continue" { if !loadGame() { msg("Could not load the save.", CR); } }
+        else if c == "High Scores" { loadScores(); state = "scores"; }
+        else if c == "Watch the Bot" { startDemo(); }
+        else if c == "Quit" { quitNow = true; }
+    }
+}
+
+function keyClass(key, shift) {
+    let ids = ["warrior", "rogue", "mage"];
+    if key == "Escape" { state = "title"; menuSel = 0; return; }
+    if key == "Left" || key == "h" { menuSel = (menuSel + 2) % 3; return; }
+    if key == "Right" || key == "l" { menuSel = (menuSel + 1) % 3; return; }
+    if key == "1" || key == "2" || key == "3" { menuSel = Std.int(key) - 1; return; }
+    if key == "Return" || key == "Space" { newRun(ids[menuSel]); }
+}
+
+function handleKey(key, shift) {
+    dirty = true;
+    if demo && state == "play" { demo = false; state = "title"; menuSel = 0; checkSave(); return; }
+    if state == "title" { keyTitle(key, shift); }
+    else if state == "class" { keyClass(key, shift); }
+    else if state == "scores" { if key == "Return" || key == "Escape" { state = "title"; menuSel = 0; } }
+    else if state == "play" { keyPlay(key, shift); }
+    else if state == "target" { keyTarget(key, shift); }
+    else if state == "inv" { keyInv(key, shift); }
+    else if state == "skills" { keySkills(key, shift); }
+    else if state == "pause" { keyPause(key, shift); }
+    else if state == "help" {
+        if key == "Escape" || key == "Return" { state = p != null && turn > 0 ? "play" : "title"; if key == "Escape" && p != null { state = "play"; } }
+        if key == "Right" || key == "l" { helpPage = (helpPage + 1) % HELP.length; }
+        if key == "Left" || key == "h" { helpPage = (helpPage + HELP.length - 1) % HELP.length; }
+    }
+    else if state == "dead" || state == "win" {
+        if key == "Return" || key == "Escape" { state = "title"; menuSel = 0; checkSave(); }
+        if key == "h" { state = "scores"; }
+    }
+}
+
+function handleClick(x, y, button) {
+    dirty = true;
+    if demo { demo = false; state = "title"; menuSel = 0; return; }
+    if state == "play" {
+        if x >= PX || y >= LOG_Y { return; }
+        let cx = camX + Std.int(x / TILE);
+        let cy = camY + Std.int(y / TILE);
+        autoPath = [];
+        resting = 0;
+        if button == "right" { startTarget({ look: true }); cursor = { x: cx, y: cy }; return; }
+        if cx == px && cy == py { interactHere(); return; }
+        if cheb(cx, cy, px, py) == 1 { tryMove(cx - px, cy - py); return; }
+        if travelTo(cx, cy) { autoStep(); }
+    } else if state == "target" {
+        if x >= PX || y >= LOG_Y { return; }
+        let cx = camX + Std.int(x / TILE);
+        let cy = camY + Std.int(y / TILE);
+        if cx == cursor.x && cy == cursor.y { if tgt.look { state = "play"; tgt = null; } else { confirmTarget(); } }
+        else { cursor = { x: cx, y: cy }; }
+    } else if state == "title" {
+        let o = titleOptions();
+        for let i = 0; i < o.length; i++ {
+            if y >= 400 + i * 40 && y < 432 + i * 40 { menuSel = i; handleKey("Return", false); return; }
+        }
+    } else if state == "class" {
+        for let i = 0; i < 3; i++ { if x >= 60 + i * 330 && x < 360 + i * 330 && y >= 140 && y < 580 { menuSel = i; handleKey("Return", false); return; } }
+    }
+}
+
+// ============================================================================
+//  MAIN LOOP
+// ============================================================================
+let quitNow = false;
+let keyQueue = [];
+let waitFrames = 0;
+let autoTimer = 0;
+let botBudget = 0;
+if keysOpt != null { keyQueue = ("" + keysOpt).split(","); }
+
+function render() {
+    if state == "title" { drawTitle(); return; }
+    if state == "class" { drawClassSelect(); return; }
+    if state == "scores" { drawScores(); return; }
+    drawPlay();
+    if state == "inv" { drawInventory(); }
+    else if state == "skills" { drawSkills(); }
+    else if state == "help" { drawHelp(); }
+    else if state == "pause" { drawPause(); }
+    else if state == "dead" || state == "win" { drawEnd(); }
+    if demo {
+        box(300, 10, 456, 30, [10, 10, 22], CY);
+        txtC(WIN_W / 2, 18, "DEMO - the bot is playing. Press any key to stop.", CY, 1);
+    }
+}
+
+function scriptedInput() {
+    if waitFrames > 0 { waitFrames--; return; }
+    if keyQueue.length == 0 { return; }
+    if autoPath.length > 0 || resting > 0 { return; }
+    let k = keyQueue.shift();
+    if k.startsWith("wait:") { waitFrames = Std.int(k.substring(5)); return; }
+    if k.startsWith("click:") {
+        let parts = k.split(":");
+        handleClick(Std.int(parts[1]), Std.int(parts[2]), parts.length > 3 ? parts[3] : "left");
+        return;
+    }
+    if k.startsWith("shift+") { handleKey(k.substring(6), true); return; }
+    handleKey(k, false);
+}
+
+if autoplayOpt > 0 {
+    let cid = Cli.options["class"] != null ? "" + Cli.options["class"] : "warrior";
+    newRun(cid);
+}
+checkSave();
+loadScores();
+
+win.run((dt, events) => {
+    frameNo++;
+    for let e of events {
+        if e.type == "quit" { return false; }
+        if e.type == "key" && e.down { handleKey(e.key, e.shift == true); }
+        if e.type == "click" && e.down { handleClick(e.x, e.y, e.button); }
+        if e.type == "mouse" { hover = { x: e.x, y: e.y }; }
+    }
+    if quitNow { return false; }
+    if keyQueue.length > 0 || waitFrames > 0 { scriptedInput(); }
+    if state == "play" {
+        if demo || autoplayOpt > 0 {
+            let n = autoplayOpt > 0 ? 25 : 3;
+            for let i = 0; i < n && state == "play"; i++ {
+                if autoplayOpt > 0 && turn >= autoplayOpt { break; }
+                botAct();
+            }
+            dirty = true;
+        } else {
+            autoTimer += dt;
+            if autoTimer > 0.045 {
+                autoTimer = 0;
+                if autoPath.length > 0 { autoStep(); dirty = true; }
+                else if resting > 0 { restStep(); dirty = true; }
+            }
+        }
+        if frameNo % 8 == 0 { dirty = true; }
+    }
+    if fx.length > 0 || shake > 0 || flash > 0 { updateFx(dt); dirty = true; }
+    if demo && state != "play" && state != "title" { demo = false; }
+    if dirty || ALWAYS || state == "title" || state == "class" {
+        render();
+        dirty = false;
+    }
+    if maxFrames > 0 && frameNo >= maxFrames || (autoplayOpt > 0 && (turn >= autoplayOpt || state != "play") && frameNo > 5 && keyQueue.length == 0) {
+        if shot != null { render(); win.screenshot(shot); }
+        return false;
+    }
+    return true;
+}, { fps: 60 });
+
+if p != null && state == "play" && !headless { saveGame(); }

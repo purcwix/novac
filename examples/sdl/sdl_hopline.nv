@@ -1,0 +1,455 @@
+// Hopline - a one-button runner written in Novac on top of Std.SDL.
+//
+//   Space / Up / W / left click   jump (hold to keep jumping)
+//   P practice mode (respawn at checkpoints)   R restart   M mute   Esc menu
+//   Menu: Up/Down or 1-5 to choose, Enter or click to play
+
+let S = Std.SDL;
+let FS = Std.FileSystem;
+let SW = 800;
+let SH = 450;
+let T = 40;             // pixels per tile
+let GROUND = 370;       // screen y of the ground
+let PX = 200;           // screen x of the runner
+let SIZE = 0.8;         // runner size in tiles
+let CEIL = 7;           // ceiling height while gravity is flipped
+let GRAV = 85;
+let JUMP = 18.5;
+let BOUNCE = 26;
+
+// ── courses ──────────────────────────────────────────────────────────────────
+// each letter is a hand-built section:
+//   . rest   s thorn   d double   w triple   b ledge   t stairs   r bridge   i islands
+//   f bounce bloom   h bloom up to a high ledge   o dew drop over a thorn bed
+//   m drifting wisp  x wisp then thorns   z gust (speed boost)   g upside-down run   l leaf glide
+let COURSES = [
+    { name: "Meadow Steps", stars: "*", speed: 8.5, sky: ["#ffd9a0", "#ffbfa0", "#f59fa8"], hill: "#b97f9f", dirt: "#4d3b63",
+      plan: "s.sbsdf.tsmdbrsohsd.fsdbsm.d" },
+    { name: "Lantern Harbor", stars: "**", speed: 9.5, sky: ["#1d2b53", "#2b3f6b", "#47598a"], hill: "#25345c", dirt: "#121a33",
+      plan: "sdbofmgsdirzdhxtlsdogfdmr" },
+    { name: "Ember Canyon", stars: "***", speed: 10.5, sky: ["#3b1026", "#7a1f2b", "#c2452d"], hill: "#5c1a28", dirt: "#220a14",
+      plan: "dwiofmxzgwrhwldtoximzgdwof" },
+    { name: "Frost Orchard", stars: "****", speed: 11, sky: ["#cfeaf5", "#9cc7e6", "#6f9fd0"], hill: "#5b84b8", dirt: "#1f3357",
+      plan: "woxzidlgmwofxzwighdxolwzmiw" },
+    { name: "Starfall Rift", stars: "*****", speed: 11.5, sky: ["#07040f", "#170b30", "#2d1452"], hill: "#231046", dirt: "#05020a",
+      plan: "wxoizgwmflxwozighwxlgozwimxow" }
+];
+
+let cells = [];         // per columnAt: list of { what, y, flip }
+let checks = [];        // columns where practice checkpoints sit
+let roof = [];          // which columns have a ceiling
+let endCol = 0;
+let gliding = false;     // leaf glide: hold to rise
+let pace = 1;            // speed multiplier inside a gust
+let tap = false;         // a fresh press, used up by dew drops
+let motes = [];
+let flipped = false;    // used while building
+
+function columnAt(x) { while cells.length <= x { cells.push([]); } return cells[x]; }
+function placeCell(x, what, y) { columnAt(x).push({ what: what, y: y, flip: flipped }); }
+function addBlocks(x, w, hgt) {
+    for let i = 0; i < w; i++ { for let j = 0; j < hgt; j++ { placeCell(x + i, "block", j); } }
+}
+// adds one section at column x and returns its width
+function thorns(x, n) { for let i = 0; i < n; i++ { placeCell(x + i, "thorn", 0); } }
+function addSection(c, x) {
+    if c == "s" { thorns(x + 2, 1); return 5; }
+    if c == "d" { thorns(x + 2, 2); return 6; }
+    if c == "w" { thorns(x + 2, 3); return 8; }
+    if c == "b" { addBlocks(x + 2, 4, 1); return 8; }
+    if c == "t" { addBlocks(x + 2, 3, 1); addBlocks(x + 5, 3, 2); addBlocks(x + 8, 3, 3); return 15; }
+    if c == "r" { addBlocks(x + 2, 3, 1); thorns(x + 5, 3); addBlocks(x + 8, 3, 1); return 14; }
+    if c == "i" {
+        addBlocks(x + 2, 2, 1); thorns(x + 4, 3); addBlocks(x + 7, 2, 1); thorns(x + 9, 3); addBlocks(x + 12, 2, 1);
+        return 17;
+    }
+    if c == "f" { placeCell(x + 1, "bloom", 0); thorns(x + 3, 2); return 10; }
+    if c == "h" { placeCell(x + 1, "bloom", 0); addBlocks(x + 5, 4, 3); return 13; }
+    if c == "o" { thorns(x + 2, 6); placeCell(x + 4, "dew", 1); return 12; }
+    if c == "m" { thorns(x + 1, 1); placeCell(x + 7, "wisp", 2); return 11; }
+    if c == "x" { placeCell(x + 2, "wisp", 0.3); thorns(x + 8, 2); return 13; }
+    if c == "z" {
+        placeCell(x + 1, "gust", 0); thorns(x + 7, 1); thorns(x + 14, 2); placeCell(x + 20, "calm", 0);
+        return 25;
+    }
+    if c == "g" {
+        placeCell(x + 1, "gate", 0);
+        flipped = true;
+        placeCell(x + 10, "thorn", CEIL);
+        placeCell(x + 16, "thorn", CEIL); placeCell(x + 17, "thorn", CEIL);
+        placeCell(x + 23, "thorn", CEIL); placeCell(x + 24, "thorn", CEIL);
+        flipped = false;
+        placeCell(x + 30, "gate", 0);
+        return 39;
+    }
+    if c == "l" {
+        placeCell(x + 1, "leaf", 0);
+        addBlocks(x + 10, 2, 3);
+        for let j = 3; j < CEIL; j++ { placeCell(x + 19, "block", j); }
+        addBlocks(x + 27, 2, 4);
+        placeCell(x + 35, "wisp", 2);
+        placeCell(x + 42, "leafend", 0);
+        return 50;
+    }
+    return 3;
+}
+function buildCourse(ix) {
+    cells = []; checks = [];
+    let plan = COURSES[ix].plan;
+    let x = 12;
+    for let i = 0; i < plan.length; i++ {
+        if plan[i] != "." { checks.push(x); }
+        x += addSection(plan[i], x);
+    }
+    endCol = x + 8;
+    columnAt(endCol + 25);
+    // remember which columns have a ceiling
+    roof = Std.Array.fill(cells.length, false);
+    let isRoofed = false;
+    for let c = 0; c < cells.length; c++ {
+        for let o of cells[c] { if o.what == "gate" || o.what == "leaf" || o.what == "leafend" { isRoofed = !isRoofed; } }
+        roof[c] = isRoofed;
+    }
+}
+
+// ── runner ───────────────────────────────────────────────────────────────────
+let mode = "menu";
+let course = 0;
+let choice = 0;
+let rx = 0; let ry = 0; let vy = 0;
+let grav = 1;
+let grounded = true;
+let spin = 0;
+let practice = false;
+let saved = null;       // practice checkpoint
+let nextCheck = 0;
+let attempts = 1;
+let deadT = 0;
+let winT = 0;
+let bits = [];
+let trail = [];
+let muted = false;
+let clock = 0;
+let holdKey = false;
+let holdMouse = false;
+let best = [0, 0, 0, 0, 0];
+let bestPath = FS.Join(FS.HomeDir(), ".novac", "hopline.json");
+
+function loadBest() {
+    try {
+        let d = Std.JSON.parse(FS.ReadFile(bestPath));
+        if d.best != null { for let i = 0; i < d.best.length && i < 5; i++ { best[i] = d.best[i]; } }
+    } catch err { }
+}
+function saveBest() {
+    try {
+        FS.CreateDirectories(FS.Join(FS.HomeDir(), ".novac"));
+        FS.WriteFile(bestPath, Std.JSON.stringify({ best: best }));
+    } catch err { }
+}
+function tone(f, ms, v) {
+    if muted || f == 0 || S.beep == null { return null; }
+    try { S.beep(f, ms, v); } catch err { }
+}
+function percent() {
+    let p = Std.Math.floor(100 * rx / endCol);
+    return p > 100 ? 100 : p;
+}
+function respawn() {
+    if practice && saved != null {
+        rx = saved.x; ry = saved.y; grav = saved.grav; gliding = saved.gliding; pace = saved.pace;
+    } else {
+        rx = 0; ry = 0; grav = 1; nextCheck = 0; gliding = false; pace = 1;
+    }
+    vy = 0; grounded = true; spin = 0; deadT = 0; winT = 0; bits = []; trail = []; tap = false;
+}
+function startCourse(ix) {
+    course = ix;
+    buildCourse(ix);
+    saved = null; attempts = 1; nextCheck = 0;
+    respawn();
+    mode = "play";
+}
+function crash() {
+    deadT = 0.7;
+    tone(90, 160, 0.3);
+    if !practice && percent() > best[course] { best[course] = percent(); saveBest(); }
+    for let i = 0; i < 24; i++ {
+        let a = i * 0.2618;
+        let sp = 3 + (i % 4) * 2;
+        bits.push({ x: rx + 0.4, y: ry + 0.4, vx: Std.Math.cos(a) * sp, vy: Std.Math.sin(a) * sp });
+    }
+}
+// where a wisp floats depends only on how far you have run, so every attempt is the same
+function wispY(o, c) { return o.y + Std.Math.sin((rx - c) * 0.9) * 1.1; }
+// one small physics tick
+function advance(dt, held) {
+    if !gliding && grounded && held { vy = JUMP * grav; grounded = false; tap = false; tone(520, 30, 0.08); }
+    let oldX = rx;
+    let oldY = ry;
+    rx += COURSES[course].speed * pace * dt;
+    if gliding {
+        vy += (held ? 38 : -34) * dt;
+        if vy > 7 { vy = 7; }
+        if vy < -7 { vy = -7; }
+    } else {
+        vy -= GRAV * grav * dt;
+        if vy > 24 && grav < 0 { vy = 24; }
+        if vy < -24 && grav > 0 { vy = -24; }
+    }
+    ry += vy * dt;
+    grounded = false;
+    if (grav > 0 || gliding) && ry <= 0 { ry = 0; vy = 0; grounded = true; }
+    if (grav < 0 || gliding) && ry + SIZE >= CEIL { ry = CEIL - SIZE; vy = 0; grounded = true; }
+    let first = Std.Math.floor(rx) - 1;
+    if first < 0 { first = 0; }
+    for let c = first; c <= first + 2 && c < cells.length; c++ {
+        for let o of cells[c] {
+            let mid = oldX + SIZE < c + 0.5 && rx + SIZE >= c + 0.5;
+            if o.what == "block" {
+                if rx + SIZE > c && rx < c + 1 && ry + SIZE > o.y && ry < o.y + 1 {
+                    if !gliding && grav > 0 && vy <= 0 && oldY >= o.y + 0.7 { ry = o.y + 1; vy = 0; grounded = true; }
+                    else { crash(); return null; }
+                }
+            } else if o.what == "thorn" {
+                let lo = o.flip ? o.y - 0.6 : o.y;
+                if rx + SIZE > c + 0.3 && rx < c + 0.7 && ry + SIZE > lo && ry < lo + 0.6 { crash(); return null; }
+            } else if o.what == "wisp" {
+                let wy = wispY(o, c);
+                if rx + SIZE > c + 0.25 && rx < c + 0.75 && ry + SIZE > wy + 0.25 && ry < wy + 0.75 { crash(); return null; }
+            } else if o.what == "dew" {
+                if tap && !grounded && rx + SIZE > c - 0.3 && rx < c + 1.3 && ry + SIZE > o.y - 0.3 && ry < o.y + 1.3 {
+                    vy = JUMP * grav; tap = false; tone(660, 40, 0.1);
+                }
+            } else if o.what == "bloom" {
+                if rx + SIZE > c && rx < c + 1 && ry < 0.3 && grav > 0 { vy = BOUNCE; grounded = false; tone(760, 60, 0.12); }
+            } else if mid {
+                if o.what == "gate" { grav = -grav; grounded = false; vy = 0; tone(300, 90, 0.15); }
+                else if o.what == "leaf" { gliding = true; vy = 4; }
+                else if o.what == "leafend" { gliding = false; vy = 0; }
+                else if o.what == "gust" { pace = 1.3; tone(420, 80, 0.12); }
+                else if o.what == "calm" { pace = 1; }
+            }
+        }
+    }
+}
+function tickGame(dt) {
+    if deadT > 0 {
+        deadT -= dt;
+        for let b of bits { b.x += b.vx * dt; b.y += b.vy * dt; b.vy -= 20 * dt; }
+        if deadT <= 0 { attempts++; respawn(); }
+        return null;
+    }
+    if winT > 0 { winT += dt; return null; }
+    let held = holdKey || holdMouse;
+    let left = dt;
+    while left > 0 && deadT <= 0 {
+        let h = left > 0.006 ? 0.006 : left;
+        advance(h, held);
+        left -= h;
+    }
+    if deadT > 0 { return null; }
+    if gliding { spin = vy * 0.08; }
+    else if grounded { spin = Std.Math.floor(spin / 1.0472 + 0.5) * 1.0472; } else { spin += 7 * dt * grav; }
+    trail.push({ x: rx, y: ry });
+    if trail.length > 12 { trail = trail.slice(trail.length - 12); }
+    while nextCheck < checks.length && rx >= checks[nextCheck] {
+        if practice && grounded { saved = { x: rx, y: ry, grav: grav, gliding: gliding, pace: pace }; }
+        nextCheck++;
+    }
+    if rx >= endCol {
+        winT = 0.01;
+        if !practice { best[course] = 100; saveBest(); }
+        tone(880, 250, 0.25);
+    }
+}
+
+// ── drawing ──────────────────────────────────────────────────────────────────
+let win = null;
+function textW(s, scale) { return s.length * 8 * scale; }
+function centre(y, s, scale, color) { win.text((SW - textW(s, scale)) / 2, y, s, { color: color, scale: scale }); }
+function sx(x) { return PX + (x - rx) * T; }
+function sy(y) { return GROUND - y * T; }
+
+function drawBack(c) {
+    for let i = 0; i < 3; i++ { win.color(c.sky[i]); win.fillRect(0, i * 124, SW, 126); }
+    win.color("#fff4cc"); win.fillPolygon([[650, 52], [678, 68], [678, 100], [650, 116], [622, 100], [622, 68]]);
+    // drifting motes, then two layers of hills
+    win.color("#ffffff80");
+    for let m of motes {
+        let mx = (m.x - rx * m.s * 6 - clock * 12) % 820;
+        if mx < 0 { mx += 820; }
+        win.fillRect(mx, m.y, m.s * 3, m.s * 3);
+    }
+    win.color(c.sky[2]);
+    let far = (rx * 3) % 200;
+    for let i = 0; i < 6; i++ {
+        let x = i * 200 - far - 40;
+        win.fillPolygon([[x, GROUND], [x + 100, 200], [x + 200, GROUND]]);
+    }
+    win.color(c.hill);
+    let shift = (rx * 8) % 260;
+    for let i = 0; i < 5; i++ {
+        let x = i * 260 - shift - 60;
+        win.fillPolygon([[x, GROUND], [x + 90, 250], [x + 150, 225], [x + 230, 290], [x + 300, GROUND]]);
+    }
+}
+function drawRunner() {
+    let cx = sx(rx + SIZE / 2);
+    let cy = sy(ry + SIZE / 2);
+    let pts = [];
+    let inner = [];
+    for let i = 0; i < 6; i++ {
+        let a = spin + i * 1.0472;
+        pts.push([cx + Std.Math.cos(a) * 18, cy + Std.Math.sin(a) * 18]);
+        inner.push([cx + Std.Math.cos(a) * 12, cy + Std.Math.sin(a) * 12]);
+    }
+    win.color("#1c1030"); win.fillPolygon(pts);
+    win.color("#6ff0c8"); win.fillPolygon(inner);
+    win.color("#1c1030");
+    let eye = grav > 0 ? -5 : 2;
+    win.fillRect(cx + 1, cy + eye, 4, 4); win.fillRect(cx + 8, cy + eye, 3, 4);
+}
+function drawWorld() {
+    let c = COURSES[course];
+    drawBack(c);
+    win.color(c.dirt); win.fillRect(0, GROUND, SW, SH - GROUND);
+    win.color("#ffffff"); win.line(0, GROUND, SW, GROUND, 2);
+    let first = Std.Math.floor(rx - PX / T) - 1;
+    if first < 0 { first = 0; }
+    for let col = first; col < first + 24 && col < cells.length; col++ {
+        let x = sx(col);
+        for let o of cells[col] {
+            if o.what == "block" {
+                let y = sy(o.y + 1);
+                win.color(c.dirt); win.fillRect(x, y, T, T);
+                win.color("#ffe9b0"); win.rect(x + 1, y + 1, T - 2, T - 2);
+                win.fillRect(x + 16, y + 16, 8, 8);
+            } else if o.what == "thorn" {
+                let foot = sy(o.y);
+                let d = o.flip ? 1 : -1;
+                win.color("#1c1030"); win.fillPolygon([[x + 3, foot], [x + 12, foot + d * 30], [x + 20, foot + d * 8], [x + 28, foot + d * 30], [x + 37, foot]]);
+                win.color("#ff5470"); win.fillPolygon([[x + 8, foot], [x + 12, foot + d * 22], [x + 20, foot + d * 3], [x + 28, foot + d * 22], [x + 32, foot]]);
+            } else if o.what == "bloom" {
+                win.color("#ffd23f"); win.fillPolygon([[x, GROUND - 4], [x + 10, GROUND - 14], [x + 20, GROUND - 6], [x + 30, GROUND - 14], [x + 40, GROUND - 4], [x + 20, GROUND]]);
+            } else if o.what == "wisp" {
+                let wx = x + 20; let wy = sy(wispY(o, col) + 0.5);
+                let r = 15 + Std.Math.sin(clock * 10) * 2;
+                win.color("#1c1030"); win.fillPolygon([[wx - r, wy], [wx, wy - r], [wx + r, wy], [wx, wy + r]]);
+                win.color("#c060ff"); win.fillRect(wx - 6, wy - 6, 12, 12);
+                win.color("#ffffff"); win.fillRect(wx - 3, wy - 3, 4, 4);
+            } else if o.what == "dew" {
+                let wx = x + 20; let wy = sy(o.y + 0.5);
+                let r = 13 + Std.Math.sin(clock * 7) * 3;
+                win.color("#ffffff"); win.fillPolygon([[wx, wy - r - 5], [wx + r, wy + 3], [wx, wy + r], [wx - r, wy + 3]]);
+                win.color("#40b8ff"); win.fillPolygon([[wx, wy - 9], [wx + 8, wy + 2], [wx, wy + 8], [wx - 8, wy + 2]]);
+            } else if o.what == "leaf" || o.what == "leafend" {
+                win.color("#60e080"); win.line(x + 20, sy(CEIL), x + 20, GROUND, 6);
+            } else if o.what == "gust" || o.what == "calm" {
+                win.color(o.what == "gust" ? "#ffb020" : "#a0b0ff");
+                for let k = 0; k < 4; k++ {
+                    let gy = GROUND - 30 - k * 45;
+                    win.line(x + 8, gy - 12, x + 28, gy, 5); win.line(x + 28, gy, x + 8, gy + 12, 5);
+                }
+            } else if o.what == "gate" {
+                let top = sy(CEIL);
+                let wob = Std.Math.sin(clock * 6) * 4;
+                win.color("#8fe8ff"); win.line(x + 20 + wob, top, x + 20 - wob, GROUND, 6);
+                win.color("#ffffff"); win.line(x + 20 - wob, top, x + 20 + wob, GROUND, 2);
+            }
+        }
+        if roof[col] == true { win.color(c.dirt); win.fillRect(x, sy(CEIL) - 14, T + 1, 14); }
+    }
+    let fin = sx(endCol);
+    if fin < SW { win.color("#ffffff"); for let i = 0; i < 12; i++ { win.fillRect(fin + (i % 2) * 10, GROUND - 20 - i * 20, 10, 20); } }
+    for let i = 0; i < trail.length; i++ {
+        let p = trail[i];
+        let z = 2 + i * 0.6;
+        win.color("#6ff0c880"); win.fillRect(sx(p.x) + 8 - (trail.length - i) * 2, sy(p.y + SIZE / 2) - z / 2, z, z);
+    }
+    if deadT > 0 {
+        win.color("#6ff0c8");
+        for let b of bits { win.fillRect(sx(b.x), sy(b.y), 6, 6); }
+    } else {
+        drawRunner();
+        if gliding {   // the leaf that carries you
+            let lx = sx(rx + SIZE / 2); let ly = sy(ry + SIZE) - 8;
+            win.color("#3fae5a"); win.fillPolygon([[lx - 26, ly], [lx - 6, ly - 9], [lx + 26, ly - 2], [lx - 4, ly + 5]]);
+        }
+    }
+    win.color("#00000080"); win.fillRect(200, 12, 400, 12);
+    win.color("#6ff0c8"); win.fillRect(202, 14, 396 * percent() / 100, 8);
+    win.text(610, 10, percent() + "%", { color: "#ffffff" });
+    win.text(12, 10, "attempt " + attempts + (practice ? "  PRACTICE" : ""), { color: "#ffffff" });
+    if winT > 0 {
+        win.color("#000000a0"); win.fillRect(0, 130, SW, 140);
+        centre(150, "COURSE CLEAR!", 4, "#ffd23f");
+        centre(224, attempts + " attempts   Enter: menu   R: again", 1, "#ffffff");
+    }
+}
+function drawMenu() {
+    rx = clock * 2;
+    drawBack(COURSES[choice]);
+    win.color(COURSES[choice].dirt); win.fillRect(0, GROUND, SW, SH - GROUND);
+    centre(34, "HOPLINE", 6, "#ffffff");
+    for let i = 0; i < COURSES.length; i++ {
+        let y = 108 + i * 54;
+        win.color(i == choice ? "#000000c0" : "#00000070"); win.fillRect(180, y, 440, 46);
+        if i == choice { win.color("#6ff0c8"); win.rect(180, y, 440, 46); }
+        win.text(196, y + 6, COURSES[i].name, { color: "#ffffff", scale: 2 });
+        win.text(466, y + 16, COURSES[i].stars, { color: "#ffd23f" });
+        win.text(570, y + 16, best[i] + "%", { color: "#ffffff" });
+    }
+    centre(392, "Space / click: jump, tap on dew drops, hold to glide", 1, "#ffffff");
+    centre(414, "P practice   M mute   Up/Down choose   Enter play   Esc quit", 1, "#ffffff");
+}
+
+// ── main ─────────────────────────────────────────────────────────────────────
+win = S.window("Hopline", SW, SH, { resizable: true });
+win.logicalSize(SW, SH);
+loadBest();
+for let i = 0; i < 40; i++ { motes.push({ x: (i * 137) % 820, y: 30 + (i * 71) % 300, s: 1 + i % 3 * 0.5 }); }
+win.run((dt, events) => {
+    if dt > 0.05 { dt = 0.05; }
+    clock += dt;
+    let t0 = S.ticks();
+    for let e of events {
+        if e.type == "key" {
+            let k = e.code != null && e.code != "" ? e.code : e.key;
+            if k == "Space" || k == " " || k == "Up" || k == "w" {
+                holdKey = e.down;
+                if e.down && !e.repeat { tap = true; }
+                if !e.down { tap = false; }
+            }
+            if !e.down || e.repeat { continue; }
+            if mode == "menu" {
+                if k == "Escape" { return false; }
+                if k == "Up" && choice > 0 { choice--; }
+                if k == "Down" && choice < 4 { choice++; }
+                if k == "1" { choice = 0; }
+                if k == "2" { choice = 1; }
+                if k == "3" { choice = 2; }
+                if k == "4" { choice = 3; }
+                if k == "5" { choice = 4; }
+                if k == "Return" || k == "Keypad Enter" { holdKey = false; startCourse(choice); }
+            } else {
+                if k == "Escape" || (winT > 0 && (k == "Return" || k == "Keypad Enter")) { mode = "menu"; }
+                if k == "r" { saved = null; attempts++; respawn(); }
+                if k == "p" { practice = !practice; saved = null; attempts = 1; respawn(); }
+            }
+            if k == "m" { muted = !muted; }
+        } else if e.type == "click" && e.button == "left" {
+            holdMouse = e.down;
+            tap = e.down;
+            if e.down && mode == "menu" {
+                for let i = 0; i < 5; i++ {
+                    if e.x >= 180 && e.x < 620 && e.y >= 108 + i * 54 && e.y < 154 + i * 54 { choice = i; holdMouse = false; startCourse(i); }
+                }
+            }
+        }
+    }
+    if mode == "menu" { drawMenu(); }
+    else { tickGame(dt); drawWorld(); }
+    let spent = S.ticks() - t0;
+    if spent < 15 { S.delay(Std.Math.floor(16 - spent)); }
+}, { fps: 0 });

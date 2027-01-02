@@ -1,0 +1,1006 @@
+// ============================================================================
+//  NOVAC TRACKER  -  a small FL-Studio-style music maker for the Novac SDL kit
+//
+//    novac examples/kits/sdl_tracker.nv
+//
+//  * Channel rack (step sequencer)  * Piano roll  * 8 instruments + 7 drums
+//  * Pattern / Song playback        * Echo        * Save / Load / Export .wav
+//  Sound is synthesized offline (lo-fi 11 kHz) with a loading bar, then streamed
+//  to the speakers in half-second WAV chunks.
+//
+//  Mouse:  click = add/remove notes, drag in the rack to paint, right-click = erase
+//  Keys:   Space play/stop   Tab pattern<->song   [ ] pattern   - = BPM   1-4 note length
+//          PageUp/PageDown scroll roll   A W S E D F T G Y H U J K = piano (preview, R = record)
+//  Testing: --headless --frames N --shot out.bmp --keys "space,wait:300"
+// ============================================================================
+let S = Std.SDL;
+let headless = Cli.flags["headless"] == true;
+let maxFrames = Cli.options["frames"] != null ? Std.int(Cli.options["frames"]) : 0;
+let shot = Cli.options["shot"];
+let keysOpt = Cli.options["keys"];
+let dirOpt = Cli.options["dir"];
+let W = 1024;
+let H = 700;
+let SR = 11025;
+let STEPS = 32;
+let NPAT = 8;
+let TWO_PI = 6.283185307179586;
+
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function fl(x) { return Std.Math.floor(x); }
+function midiFreq(m) { return 440 * Std.Math.pow(2, (m - 69) / 12); }
+function ex(x) { return Std.Math.pow(2.718281828459045, x); }
+
+// ---------------------------------------------------------------------------
+//  Song data
+// ---------------------------------------------------------------------------
+let bpm = 120;
+let echoOn = true;
+let masterVol = 0.8;
+let NOTENAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+function noteName(m) { return NOTENAMES[m % 12] + (fl(m / 12) - 1); }
+function isBlack(m) { let k = m % 12; return k == 1 || k == 3 || k == 6 || k == 8 || k == 10; }
+
+function mkSynth(name, wave, vol, a, d, s, r, oct, cut, det, root) {
+    return { name: name, kind: "synth", wave: wave, vol: vol, a: a, d: d, s: s, r: r, oct: oct, cut: cut, det: det, root: root, mute: false, solo: false };
+}
+function mkDrum(name, drum, vol) {
+    return { name: name, kind: "drum", wave: drum, vol: vol, a: 0, d: 0, s: 0, r: 0, oct: 0, cut: 1.0, det: 0, root: 60, mute: false, solo: false };
+}
+let channels = [
+    mkDrum("Kick", "kick", 0.9),
+    mkDrum("Snare", "snare", 0.7),
+    mkDrum("Hi-Hat", "hat", 0.5),
+    mkSynth("Bass", "saw", 0.55, 0.005, 0.15, 0.6, 0.08, -1, 0.35, 0, 45),
+    mkSynth("Lead", "square", 0.35, 0.01, 0.12, 0.6, 0.12, 0, 0.7, 0.004, 72),
+    mkSynth("Pad", "tri", 0.4, 0.25, 0.3, 0.7, 0.5, 0, 0.6, 0.006, 57),
+    mkSynth("Pluck", "saw", 0.35, 0.002, 0.16, 0.0, 0.1, 0, 0.55, 0.0, 69),
+    mkSynth("Bell", "sine", 0.3, 0.002, 0.5, 0.1, 0.4, 1, 1.0, 0.0, 81)
+];
+let patterns = [];
+for let i = 0; i < NPAT; i++ {
+    let pat = { ch: [] };
+    for let c = 0; c < channels.length; c++ { pat.ch.push([]); }
+    patterns.push(pat);
+}
+let song = [0, 1, 0, 1, 2, 3, 2, 3];
+let curPat = 0;
+let selCh = 3;
+
+function findNote(pi, c, t, p) {
+    let arr = patterns[pi].ch[c];
+    for let i = 0; i < arr.length; i++ {
+        let n = arr[i];
+        if n.t == t && (p == null || n.p == p) { return i; }
+    }
+    return -1;
+}
+function coveringNote(pi, c, t, p) {
+    let arr = patterns[pi].ch[c];
+    for let i = 0; i < arr.length; i++ {
+        let n = arr[i];
+        if n.p == p && t >= n.t && t < n.t + n.l { return i; }
+    }
+    return -1;
+}
+function removeAt(arr, idx) {
+    let out = [];
+    for let i = 0; i < arr.length; i++ { if i != idx { out.push(arr[i]); } }
+    return out;
+}
+function putNote(pi, c, t, p, l) {
+    if t < 0 || t >= STEPS { return; }
+    patterns[pi].ch[c].push({ t: t, p: p, l: Std.Math.min(l, STEPS - t), v: 1.0 });
+}
+
+function buildDemo() {
+    let chords = [[45, 57, 60, 64], [41, 53, 57, 60], [48, 60, 64, 67], [43, 55, 59, 62]];
+    for let pi = 0; pi < 4; pi++ {
+        let c1 = chords[(pi * 2) % 4];
+        let c2 = chords[(pi * 2 + 1) % 4];
+        let cs = [c1, c2];
+        for let bar = 0; bar < 2; bar++ {
+            let ch = cs[bar];
+            let o = bar * 16;
+            // drums
+            for let k = 0; k < 16; k += 4 { putNote(pi, 0, o + k, 60, 1); }
+            putNote(pi, 1, o + 4, 60, 1);
+            putNote(pi, 1, o + 12, 60, 1);
+            for let k = 0; k < 16; k += 2 { putNote(pi, 2, o + k, 60, 1); }
+            // bass
+            let rt = ch[0];
+            let bt = [0, 3, 6, 8, 11, 14];
+            for let k of bt { putNote(pi, 3, o + k, k >= 8 && k != 11 ? rt + 12 : rt, 2); }
+            // pad
+            for let j = 1; j < 4; j++ { putNote(pi, 5, o, ch[j], 16); }
+            // pluck arpeggio
+            let order = [1, 2, 3, 2];
+            for let k = 0; k < 16; k += 2 { putNote(pi, 6, o + k, ch[order[(k / 2) % 4]] + 12, 2); }
+            // bell sparkle
+            if pi >= 2 { putNote(pi, 7, o + 10, ch[3] + 24, 4); }
+        }
+    }
+    // lead melodies in patterns 2 and 3
+    let mel2 = [[0, 76, 2], [3, 79, 2], [6, 76, 2], [8, 72, 4], [12, 74, 2], [14, 76, 2], [16, 77, 3], [20, 76, 2], [23, 74, 2], [26, 72, 4], [30, 69, 2]];
+    let mel3 = [[0, 72, 2], [3, 74, 2], [6, 76, 2], [8, 79, 4], [12, 76, 2], [14, 74, 2], [16, 72, 3], [20, 71, 2], [23, 74, 2], [26, 79, 3], [30, 76, 2]];
+    for let n of mel2 { putNote(2, 4, n[0], n[1], n[2]); }
+    for let n of mel3 { putNote(3, 4, n[0], n[1], n[2]); }
+    // fills
+    putNote(1, 1, 30, 60, 1);
+    putNote(3, 1, 29, 60, 1);
+    putNote(3, 1, 30, 60, 1);
+    putNote(3, 1, 31, 60, 1);
+}
+buildDemo();
+
+// ---------------------------------------------------------------------------
+//  Synthesis
+// ---------------------------------------------------------------------------
+let TBL = {};
+function buildTables() {
+    let N = 512;
+    let sine = [];
+    let square = [];
+    let saw = [];
+    let tri = [];
+    let pulse = [];
+    for let i = 0; i < N; i++ {
+        let ph = i / N;
+        sine.push(Std.Math.sin(ph * TWO_PI));
+        square.push(ph < 0.5 ? 0.6 : -0.6);
+        saw.push((ph * 2 - 1) * 0.7);
+        tri.push((ph < 0.5 ? ph * 4 - 1 : 3 - ph * 4) * 0.9);
+        pulse.push(ph < 0.25 ? 0.6 : -0.6);
+    }
+    TBL.sine = sine;
+    TBL.square = square;
+    TBL.saw = saw;
+    TBL.tri = tri;
+    TBL.pulse = pulse;
+}
+buildTables();
+
+let noteCache = {};
+let patCache = {};
+function invalidateAll() { noteCache = {}; patCache = {}; }
+
+function renderDrum(ch, midi) {
+    let kind = ch.wave;
+    let sh = Std.Math.pow(2, (midi - 60) / 12);
+    let seed = 12345;
+    if kind == "kick" {
+        let n = fl(SR * 0.38);
+        let out = [];
+        let ph = 0;
+        let env = 1.0;
+        let dec = ex(-9 / SR);
+        let fdec = ex(-26 / SR);
+        let fr = 110.0;
+        for let i = 0; i < n; i++ {
+            ph += (45 * sh + fr) / SR;
+            fr *= fdec;
+            out.push(Std.Math.sin(ph * TWO_PI) * env);
+            env *= dec;
+        }
+        return out;
+    }
+    if kind == "snare" {
+        let n = fl(SR * 0.22);
+        let out = [];
+        let env = 1.0;
+        let dec = ex(-17 / SR);
+        let ph = 0;
+        for let i = 0; i < n; i++ {
+            seed = (seed * 16807) % 2147483647;
+            let nz = seed / 1073741823.5 - 1;
+            ph += 185 * sh / SR;
+            out.push((nz * 0.75 + Std.Math.sin(ph * TWO_PI) * 0.45) * env);
+            env *= dec;
+        }
+        return out;
+    }
+    if kind == "hat" || kind == "ohat" {
+        let n = fl(SR * (kind == "hat" ? 0.07 : 0.3));
+        let out = [];
+        let env = 1.0;
+        let dec = ex(-(kind == "hat" ? 55 : 13) / SR);
+        let prev = 0;
+        for let i = 0; i < n; i++ {
+            seed = (seed * 16807) % 2147483647;
+            let nz = seed / 1073741823.5 - 1;
+            out.push((nz - prev) * 0.5 * env);
+            prev = nz;
+            env *= dec;
+        }
+        return out;
+    }
+    if kind == "clap" {
+        let n = fl(SR * 0.25);
+        let out = [];
+        let env = 1.0;
+        let dec = ex(-14 / SR);
+        for let i = 0; i < n; i++ {
+            seed = (seed * 16807) % 2147483647;
+            let nz = seed / 1073741823.5 - 1;
+            let burst = (i < SR * 0.03 || (i > SR * 0.04 && i < SR * 0.07) || (i > SR * 0.08 && i < SR * 0.1)) ? 1.0 : 0.55;
+            out.push(nz * 0.7 * burst * env);
+            env *= dec;
+        }
+        return out;
+    }
+    if kind == "tom" {
+        let n = fl(SR * 0.4);
+        let out = [];
+        let env = 1.0;
+        let dec = ex(-8 / SR);
+        let fdec = ex(-10 / SR);
+        let fr = 60.0;
+        let ph = 0;
+        for let i = 0; i < n; i++ {
+            ph += (85 * sh + fr * sh) / SR;
+            fr *= fdec;
+            out.push(Std.Math.sin(ph * TWO_PI) * env * 0.9);
+            env *= dec;
+        }
+        return out;
+    }
+    // perc / cowbell
+    let n = fl(SR * 0.3);
+    let out = [];
+    let env = 1.0;
+    let dec = ex(-12 / SR);
+    let p1 = 0;
+    let p2 = 0;
+    for let i = 0; i < n; i++ {
+        p1 += 540 * sh / SR;
+        p2 += 810 * sh / SR;
+        out.push(((p1 % 1 < 0.5 ? 0.4 : -0.4) + (p2 % 1 < 0.5 ? 0.4 : -0.4)) * env);
+        env *= dec;
+    }
+    return out;
+}
+
+function renderSynth(ch, midi, len) {
+    let rel = Std.Math.max(8, fl(ch.r * SR));
+    let n = len + rel;
+    let out = [];
+    let tbl = TBL[ch.wave];
+    let f = midiFreq(midi + ch.oct * 12);
+    let inc = f * 512 / SR;
+    let inc2 = inc * (1 + ch.det);
+    let inc3 = inc * (1 - ch.det);
+    let ph = 0;
+    let ph2 = 128;
+    let ph3 = 300;
+    let a = Std.Math.max(1, fl(ch.a * SR));
+    let d = Std.Math.max(1, fl(ch.d * SR));
+    let sus = ch.s;
+    let k = clamp(ch.cut, 0.02, 1.0);
+    let y = 0;
+    let lvEnd = 1.0;
+    let useDet = ch.det > 0;
+    for let i = 0; i < n; i++ {
+        let lv = 0;
+        if i < len {
+            if i < a { lv = i / a; }
+            else if i < a + d { lv = 1 - (1 - sus) * (i - a) / d; }
+            else { lv = sus; }
+            lvEnd = lv;
+        } else {
+            lv = lvEnd * (1 - (i - len) / rel);
+            if lv < 0 { lv = 0; }
+        }
+        ph += inc;
+        if ph >= 512 { ph -= 512; }
+        let v = tbl[fl(ph)];
+        if useDet {
+            ph2 += inc2;
+            if ph2 >= 512 { ph2 -= 512; }
+            ph3 += inc3;
+            if ph3 >= 512 { ph3 -= 512; }
+            v = (v + tbl[fl(ph2)] + tbl[fl(ph3)]) * 0.4;
+        }
+        y += k * (v * lv - y);
+        out.push(y);
+    }
+    return out;
+}
+
+function noteBuf(ci, midi, len) {
+    let ch = channels[ci];
+    let key = ci + ":" + (ch.kind == "drum" ? 60 : midi) + ":" + (ch.kind == "drum" ? 0 : len);
+    if ch.kind == "drum" { key = ci + ":" + midi; }
+    let b = noteCache[key];
+    if b != null { return b; }
+    b = ch.kind == "drum" ? renderDrum(ch, midi) : renderSynth(ch, midi, len);
+    noteCache[key] = b;
+    return b;
+}
+
+function stepSamples() { return fl(SR * 60 / bpm / 4); }
+function anySolo() { for let c of channels { if c.solo { return true; } } return false; }
+
+// incremental pattern render job: one channel per step so the UI stays alive
+function newJob(pi) {
+    let total = STEPS * stepSamples();
+    return { pi: pi, c: 0, total: total, tailN: SR, buf: Std.Array.fill(total + SR, 0), done: false, result: null };
+}
+function stepJob(job) {
+    if job.done { return true; }
+    let solo = anySolo();
+    let c = job.c;
+    let ch = channels[c];
+    let audible = !ch.mute && (!solo || ch.solo);
+    if audible {
+        let ss = stepSamples();
+        let buf = job.buf;
+        let bl = buf.length;
+        for let n of patterns[job.pi].ch[c] {
+            let nb = noteBuf(c, n.p, Std.Math.max(1, n.l * ss));
+            let off = n.t * ss;
+            let amp = ch.vol * n.v * 0.45;
+            let m = nb.length;
+            if off + m > bl { m = bl - off; }
+            for let i = 0; i < m; i++ { buf[off + i] += nb[i] * amp; }
+        }
+    }
+    job.c += 1;
+    if job.c >= channels.length {
+        let buf = job.buf;
+        if echoOn {
+            let d = stepSamples() * 3;
+            let bl = buf.length;
+            for let i = d; i < bl; i++ { buf[i] += buf[i - d] * 0.32; }
+        }
+        for let i = 0; i < buf.length; i++ { let x = buf[i] * masterVol; buf[i] = x / (1 + (x < 0 ? -x : x) * 0.6); }
+        job.result = { main: buf.slice(0, job.total), tail: buf.slice(job.total) };
+        job.done = true;
+        return true;
+    }
+    return false;
+}
+function patAudio(pi) {
+    let r = patCache["" + pi];
+    if r != null { return r; }
+    let job = newJob(pi);
+    while !stepJob(job) { }
+    patCache["" + pi] = job.result;
+    return job.result;
+}
+
+// ---------------------------------------------------------------------------
+//  WAV writing (16-bit mono) through base64 so raw bytes survive WriteFile
+// ---------------------------------------------------------------------------
+function le32(a, v) { a.push(v % 256); a.push(fl(v / 256) % 256); a.push(fl(v / 65536) % 256); a.push(fl(v / 16777216) % 256); }
+function le16(a, v) { a.push(v % 256); a.push(fl(v / 256) % 256); }
+function wavBytes(samples) {
+    let b = [];
+    let n = samples.length * 2;
+    b = [82, 73, 70, 70];
+    le32(b, 36 + n);
+    for let x of [87, 65, 86, 69, 102, 109, 116, 32] { b.push(x); }
+    le32(b, 16);
+    le16(b, 1);
+    le16(b, 1);
+    le32(b, SR);
+    le32(b, SR * 2);
+    le16(b, 2);
+    le16(b, 16);
+    for let x of [100, 97, 116, 97] { b.push(x); }
+    le32(b, n);
+    for let s of samples {
+        let v = fl(clamp(s, -1, 1) * 32000);
+        if v < 0 { v += 65536; }
+        b.push(v % 256);
+        b.push(fl(v / 256));
+    }
+    return b;
+}
+function writeWav(path, samples) {
+    try {
+        let raw = Std.Encoding.base64Decode(Std.Encoding.base64Encode(wavBytes(samples)), false);
+        return Std.FileSystem.WriteFile(path, raw);
+    } catch e { return false; }
+}
+
+// ---------------------------------------------------------------------------
+//  Playback engine
+// ---------------------------------------------------------------------------
+let win = S.window("Novac Tracker", W, H, { headless: headless });
+let saveDir = dirOpt != null ? "" + dirOpt : Std.FileSystem.Join(Std.FileSystem.HomeDir(), ".novac_tracker");
+try { Std.FileSystem.CreateDirectories(saveDir); } catch e { }
+let playing = false;
+let songMode = true;
+let rec = false;
+let plan = [];
+let rendering = null;
+let stream = null;
+let t0 = 0;
+let queued = 0;
+let lastChunk = [];
+let playPat = 0;
+let playStep = -1;
+let statusMsg = "Welcome to Novac Tracker. Press Space to play the demo song!";
+let statusT = 6.0;
+let brushLen = 2;
+let rollTop = 54;
+let pianoOct = 0;
+let dragMode = "";
+let dragTarget = "";
+let dragCell = "";
+let dragSlider = "";
+let hits = [];
+let dirty = true;
+let frameNo = 0;
+let scriptQ = [];
+let scriptWait = 0;
+if keysOpt != null { scriptQ = ("" + keysOpt).split(","); }
+
+function say(s) { statusMsg = s; statusT = 5.0; dirty = true; }
+function touch() { patCache["" + curPat] = null; dirty = true; }
+
+function startPlay() {
+    if playing || rendering != null { return; }
+    plan = songMode ? song.slice(0) : [curPat];
+    if plan.length == 0 { say("The song is empty - add patterns to the playlist (or press Tab for pattern mode)."); return; }
+    let list = [];
+    for let pi of plan { if patCache["" + pi] == null && !listHas(list, pi) { list.push(pi); } }
+    rendering = { list: list, li: 0, job: null };
+    dirty = true;
+}
+function listHas(a, v) { for let x of a { if x == v { return true; } } return false; }
+
+function beginStream() {
+    stream = { cur: [], pos: 0, planIdx: 0, carry: [] };
+    playing = true;
+    t0 = S.ticks();
+    queued = 0;
+    playStep = 0;
+    chunkNo = 0;
+    pumpAudio();
+    say("Playing " + (songMode ? "song" : "pattern " + (curPat + 1)) + " at " + bpm + " BPM");
+}
+function stopPlay() {
+    playing = false;
+    rendering = null;
+    stream = null;
+    playStep = -1;
+    say("Stopped.");
+}
+
+function nextSegment() {
+    let pi = plan[stream.planIdx % plan.length];
+    stream.planIdx += 1;
+    let a = patAudio(pi);
+    let seg = a.main.slice(0);
+    let cr = stream.carry;
+    for let i = 0; i < cr.length && i < seg.length; i++ { seg[i] += cr[i]; }
+    stream.carry = a.tail;
+    return seg;
+}
+let chunkNo = 0;
+function takeSamples(n) {
+    let out = [];
+    while out.length < n {
+        if stream.pos >= stream.cur.length { stream.cur = nextSegment(); stream.pos = 0; }
+        let take = Std.Math.min(n - out.length, stream.cur.length - stream.pos);
+        for let i = 0; i < take; i++ { out.push(stream.cur[stream.pos + i]); }
+        stream.pos += take;
+    }
+    return out;
+}
+function pumpAudio() {
+    let elapsed = (S.ticks() - t0) / 1000 * SR;
+    let guard = 0;
+    while queued < elapsed + SR * 0.7 && guard < 4 {
+        let n = fl(SR * 0.25);
+        let chunk = takeSamples(n);
+        lastChunk = chunk;
+        chunkNo += 1;
+        let path = Std.FileSystem.Join(saveDir, "chunk" + (chunkNo % 2) + ".wav");
+        if !headless { if writeWav(path, chunk) { S.playWav(path); } }
+        queued += n;
+        guard++;
+    }
+}
+function updatePlayhead() {
+    let elapsed = (S.ticks() - t0) / 1000 * SR - SR * 0.12;
+    if elapsed < 0 { elapsed = 0; }
+    let ss = stepSamples();
+    let L = STEPS * ss;
+    let idx = fl(elapsed / L);
+    let st = fl((elapsed % L) / ss);
+    let pp = plan[idx % plan.length];
+    if st != playStep || pp != playPat { playStep = st; playPat = pp; dirty = true; }
+}
+
+function stepRender() {
+    let r = rendering;
+    if r.job == null {
+        if r.li >= r.list.length { rendering = null; beginStream(); return; }
+        r.job = newJob(r.list[r.li]);
+    }
+    let t1 = S.ticks();
+    while S.ticks() - t1 < 40 && r.job != null {
+        if stepJob(r.job) {
+            patCache["" + r.job.pi] = r.job.result;
+            r.job = null;
+            r.li += 1;
+        }
+        if r.job == null { break; }
+    }
+    dirty = true;
+}
+
+// ---------------------------------------------------------------------------
+//  Save / load / export
+// ---------------------------------------------------------------------------
+function savePath() { return Std.FileSystem.Join(saveDir, "song.json"); }
+function saveSong() {
+    try {
+        Std.FileSystem.WriteFile(savePath(), Std.JSON.stringify({ bpm: bpm, echo: echoOn, channels: channels, patterns: patterns, song: song }));
+        say("Saved to " + savePath());
+    } catch e { say("Save failed: " + e); }
+}
+function loadSong() {
+    try {
+        let d = Std.JSON.parse(Std.FileSystem.ReadFile(savePath()));
+        bpm = d.bpm; echoOn = d.echo; channels = d.channels; patterns = d.patterns; song = d.song;
+        invalidateAll();
+        say("Loaded " + savePath());
+    } catch e { say("Nothing to load yet (press Save first)."); }
+    dirty = true;
+}
+let exporting = null;
+function startExport() {
+    if playing || rendering != null || exporting != null { return; }
+    let list = [];
+    for let pi of song { if !listHas(list, pi) { list.push(pi); } }
+    exporting = { list: list, li: 0, job: null };
+    say("Exporting...");
+}
+function stepExport() {
+    let r = exporting;
+    if r.job == null {
+        if r.li >= r.list.length {
+            let all = [];
+            let carry = [];
+            for let pi of song {
+                let a = patAudio(pi);
+                let seg = a.main.slice(0);
+                for let i = 0; i < carry.length && i < seg.length; i++ { seg[i] += carry[i]; }
+                carry = a.tail;
+                for let x of seg { all.push(x); }
+            }
+            for let x of carry { all.push(x); }
+            let path = Std.FileSystem.Join(saveDir, "export.wav");
+            let ok = writeWav(path, all);
+            exporting = null;
+            say(ok ? "Exported " + fl(all.length / SR) + " s to " + path : "Export failed.");
+            return;
+        }
+        r.job = newJob(r.list[r.li]);
+    }
+    let t1 = S.ticks();
+    while S.ticks() - t1 < 40 && r.job != null {
+        if stepJob(r.job) { patCache["" + r.job.pi] = r.job.result; r.job = null; r.li += 1; }
+    }
+    dirty = true;
+}
+
+// ---------------------------------------------------------------------------
+//  Drawing helpers
+// ---------------------------------------------------------------------------
+let BG = [24, 28, 36];
+let PANEL = [38, 44, 56];
+let ACC = [255, 150, 40];
+let TXT = [215, 222, 235];
+let DIM = [120, 130, 150];
+function col(c, a) { win.color(c[0], c[1], c[2], a != null ? a : 255); }
+function fr(x, y, w, h, c, a) { col(c, a); win.fillRect(x, y, w, h); }
+function txt(x, y, s, c, sc) { col(c); win.text(x, y, s, { scale: sc != null ? sc : 1 }); }
+function btn(id, x, y, w, h, label, lit, c) {
+    fr(x, y, w, h, lit ? (c != null ? c : ACC) : [58, 66, 82]);
+    col([90, 100, 122]);
+    win.rect(x, y, w, h);
+    txt(x + Std.int((w - label.length * 8) / 2), y + Std.int((h - 16) / 2), label, lit ? [20, 20, 20] : TXT, 1);
+    hits.push({ x: x, y: y, w: w, h: h, id: id });
+}
+function hitTest(x, y) {
+    let i = hits.length - 1;
+    while i >= 0 {
+        let h = hits[i];
+        if x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h { return h; }
+        i--;
+    }
+    return null;
+}
+
+// geometry
+let RX = 152;
+let RY = 84;
+let RROW = 26;
+let KX = 8;
+let GX = 68;
+let GY = 322;
+let RH = 14;
+let VROWS = 18;
+let CW = 29;
+let PX = 756;
+
+function focusRoll() { rollTop = clamp(channels[selCh].root + 9, 30, 108); }
+function pitchAtRow(r) { return rollTop - r; }
+
+function drawTop() {
+    fr(0, 0, W, 52, PANEL);
+    btn("play", 8, 8, 64, 36, playing ? "STOP" : "PLAY", playing, [90, 220, 110]);
+    btn("mode", 78, 8, 64, 36, songMode ? "SONG" : "PAT", true, [90, 160, 255]);
+    btn("bpm-", 152, 8, 24, 36, "-", false);
+    txt(180, 10, "" + bpm, ACC, 2);
+    txt(180, 34, "BPM", DIM, 1);
+    btn("bpm+", 232, 8, 24, 36, "+", false);
+    for let i = 0; i < NPAT; i++ { btn("pat:" + i, 270 + i * 28, 8, 26, 36, "" + (i + 1), i == curPat); }
+    btn("echo", 500, 8, 52, 36, "ECHO", echoOn, [90, 200, 220]);
+    btn("rec", 558, 8, 46, 36, "REC", rec, [255, 70, 70]);
+    btn("save", 612, 8, 50, 36, "SAVE", false);
+    btn("load", 668, 8, 50, 36, "LOAD", false);
+    btn("export", 724, 8, 66, 36, "EXPORT", false);
+    // scope
+    fr(800, 6, 216, 40, [14, 16, 22]);
+    col([70, 90, 70]);
+    win.rect(800, 6, 216, 40);
+    if playing && lastChunk.length > 0 {
+        let e = (S.ticks() - t0) / 1000 * SR;
+        let base = fl((e % (SR * 0.25)) / 8) * 8;
+        col([110, 255, 140]);
+        let px0 = 800;
+        let py0 = 26;
+        for let i = 1; i < 108; i++ {
+            let a = lastChunk[Std.Math.min(lastChunk.length - 1, base + (i - 1) * 6)];
+            let b = lastChunk[Std.Math.min(lastChunk.length - 1, base + i * 6)];
+            win.line(800 + (i - 1) * 2, py0 - a * 18, 800 + i * 2, py0 - b * 18, 1);
+        }
+    }
+}
+
+function drawRack() {
+    fr(0, 56, 744, 242, PANEL);
+    txt(8, 60, "CHANNEL RACK", DIM, 1);
+    for let t = 0; t < STEPS; t++ { if t % 4 == 0 { txt(RX + t * 18 + 2, 62, "" + (t / 4 + 1), DIM, 1); } }
+    for let c = 0; c < channels.length; c++ {
+        let ch = channels[c];
+        let y = RY + c * RROW;
+        btn("ch:" + c, 8, y + 2, 96, 22, ch.name, c == selCh, [110, 150, 220]);
+        btn("mute:" + c, 108, y + 2, 20, 22, "M", ch.mute, [255, 80, 80]);
+        btn("solo:" + c, 130, y + 2, 20, 22, "S", ch.solo, [240, 220, 60]);
+        for let t = 0; t < STEPS; t++ {
+            let idx = findNote(curPat, c, t, null);
+            let isOn = idx >= 0;
+            let base = (fl(t / 4) % 2 == 0) ? [58, 64, 80] : [74, 80, 98];
+            let cx = RX + t * 18;
+            fr(cx, y + 3, 17, 20, isOn ? ACC : base);
+            if isOn { fr(cx + 2, y + 5, 13, 3, [255, 220, 150]); }
+        }
+    }
+    if playStep >= 0 && playPat == curPat && playing {
+        fr(RX + playStep * 18, RY - 2, 17, channels.length * RROW + 2, [255, 255, 255], 60);
+    }
+}
+
+function drawPanel() {
+    fr(PX - 8, 56, W - PX + 8, 256, PANEL);
+    let ch = channels[selCh];
+    txt(PX, 60, "INSTRUMENT: " + ch.name, ACC, 1);
+    let opts = ch.kind == "drum" ? ["kick", "snare", "hat", "ohat", "clap", "tom", "perc"] : ["sine", "square", "saw", "tri", "pulse"];
+    let bw = ch.kind == "drum" ? 36 : 48;
+    for let i = 0; i < opts.length; i++ { btn("wave:" + opts[i], PX + i * (bw + 2), 80, bw, 22, opts[i].substring(0, ch.kind == "drum" ? 4 : 5), ch.wave == opts[i], [110, 150, 220]); }
+    let sl = ch.kind == "drum" ? [["vol", "Volume", 0, 1.0]] : [["vol", "Volume", 0, 1.0], ["a", "Attack", 0.001, 0.8], ["d", "Decay", 0.01, 1.0], ["s", "Sustain", 0, 1.0], ["r", "Release", 0.01, 1.2], ["cut", "Tone", 0.04, 1.0], ["det", "Detune", 0, 0.02]];
+    for let i = 0; i < sl.length; i++ {
+        let y = 116 + i * 24;
+        let key = sl[i][0];
+        let v = ch[key];
+        txt(PX, y, sl[i][1], TXT, 1);
+        let x0 = PX + 72;
+        fr(x0, y + 4, 150, 8, [20, 24, 32]);
+        let f = clamp((v - sl[i][2]) / (sl[i][3] - sl[i][2]), 0, 1);
+        fr(x0, y + 4, Std.int(150 * f), 8, ACC);
+        fr(x0 + Std.int(150 * f) - 3, y, 6, 16, [255, 255, 255]);
+        hits.push({ x: x0 - 4, y: y - 2, w: 158, h: 20, id: "sl:" + key, lo: sl[i][2], hi: sl[i][3], x0: x0 });
+    }
+    if ch.kind == "synth" {
+        txt(PX, 116 + 7 * 24 + 2, "Octave " + (ch.oct >= 0 ? "+" : "") + ch.oct, TXT, 1);
+        btn("oct-", PX + 100, 116 + 7 * 24 - 2, 24, 22, "-", false);
+        btn("oct+", PX + 130, 116 + 7 * 24 - 2, 24, 22, "+", false);
+    }
+    btn("preset", PX + 168, 116 + 7 * 24 - 2, 64, 22, "RANDOM", false);
+}
+
+function drawRoll() {
+    let ch = channels[selCh];
+    txt(8, 302, "PIANO ROLL  -  " + ch.name + "   (note length " + brushLen + ", keys 1-4)", DIM, 1);
+    fr(0, 318, W, VROWS * RH + 8, PANEL);
+    for let r = 0; r < VROWS; r++ {
+        let p = pitchAtRow(r);
+        let y = GY + r * RH;
+        let blk = isBlack(p);
+        fr(KX, y, 58, RH - 1, blk ? [20, 20, 24] : [225, 228, 235]);
+        if p % 12 == 0 { txt(KX + 24, y - 1, noteName(p), [60, 60, 80], 1); }
+        fr(GX, y, 32 * CW, RH - 1, blk ? [30, 34, 44] : [44, 50, 64]);
+        if p % 12 == 0 { fr(GX, y + RH - 2, 32 * CW, 1, [90, 100, 125]); }
+    }
+    for let t = 0; t <= STEPS; t++ { fr(GX + t * CW, GY, t % 4 == 0 ? 2 : 1, VROWS * RH, t % 16 == 0 ? [150, 160, 190] : (t % 4 == 0 ? [84, 92, 112] : [56, 62, 78])); }
+    // ghost notes of other channels
+    for let c = 0; c < channels.length; c++ {
+        if c != selCh {
+            for let n of patterns[curPat].ch[c] {
+                let r = rollTop - n.p;
+                if r >= 0 && r < VROWS { fr(GX + n.t * CW + 1, GY + r * RH + 3, n.l * CW - 2, RH - 7, [150, 170, 220], 55); }
+            }
+        }
+    }
+    for let n of patterns[curPat].ch[selCh] {
+        let r = rollTop - n.p;
+        if r >= 0 && r < VROWS {
+            fr(GX + n.t * CW + 1, GY + r * RH + 1, n.l * CW - 2, RH - 3, [120, 225, 90]);
+            col([20, 90, 30]);
+            win.rect(GX + n.t * CW + 1, GY + r * RH + 1, n.l * CW - 2, RH - 3);
+        }
+    }
+    if playStep >= 0 && playPat == curPat && playing { fr(GX + playStep * CW, GY, CW, VROWS * RH, [255, 255, 255], 50); }
+}
+
+function drawSong() {
+    fr(0, 584, W, 76, PANEL);
+    txt(8, 588, "PLAYLIST  (click slot = place pattern " + (curPat + 1) + ", right-click = remove)", DIM, 1);
+    for let i = 0; i < 16; i++ {
+        let x = 8 + i * 63;
+        let has = i < song.length;
+        let cur = playing && songMode && plan.length > 0 && playStep >= 0 && (fl((S.ticks() - t0) / 1000 * SR / (STEPS * stepSamples())) % plan.length) == i;
+        fr(x, 610, 59, 44, has ? (cur ? [255, 200, 90] : [80, 120, 200]) : [46, 52, 66]);
+        col(cur ? [255, 255, 255] : [90, 100, 122]);
+        win.rect(x, 610, 59, 44);
+        txt(x + 24, 622, has ? "" + (song[i] + 1) : (i == song.length ? "+" : ""), has ? [255, 255, 255] : DIM, 2);
+        hits.push({ x: x, y: 610, w: 59, h: 44, id: "slot:" + i });
+    }
+}
+
+function drawStatus() {
+    fr(0, 664, W, 36, [18, 20, 26]);
+    txt(8, 674, statusMsg.substring(0, 110), statusT > 0 ? TXT : DIM, 1);
+    if rec { txt(900, 674, "REC: piano keys", [255, 90, 90], 1); }
+}
+
+function drawLoading() {
+    let r = rendering != null ? rendering : exporting;
+    if r == null { return; }
+    fr(0, 0, W, H, [0, 0, 0], 170);
+    fr(312, 290, 400, 110, PANEL);
+    col(ACC);
+    win.rect(312, 290, 400, 110);
+    let total = r.list.length * channels.length;
+    let done = r.li * channels.length + (r.job != null ? r.job.c : 0);
+    txt(512 - 80, 306, exporting != null ? "EXPORTING WAV..." : "RENDERING AUDIO...", ACC, 1);
+    fr(332, 340, 360, 20, [20, 24, 32]);
+    fr(332, 340, Std.int(360 * clamp(done / Std.Math.max(1, total), 0, 1)), 20, ACC);
+    txt(332, 370, "pattern " + Std.Math.min(r.li + 1, r.list.length) + " of " + r.list.length, DIM, 1);
+}
+
+function render() {
+    hits = [];
+    fr(0, 0, W, H, BG);
+    drawTop();
+    drawRack();
+    drawPanel();
+    drawRoll();
+    drawSong();
+    drawStatus();
+    drawLoading();
+}
+
+// ---------------------------------------------------------------------------
+//  Input
+// ---------------------------------------------------------------------------
+function pianoKeyMidi(k) {
+    let keys = ["a", "w", "s", "e", "d", "f", "t", "g", "y", "h", "u", "j", "k"];
+    for let i = 0; i < keys.length; i++ { if keys[i] == k { return 60 + i + pianoOct * 12; } }
+    return -1;
+}
+
+function playNotePreview(m) {
+    let ch = channels[selCh];
+    if ch.kind == "drum" { S.beep(midiFreq(m - 24), 70, 0.2); }
+    else { S.beep(midiFreq(m + ch.oct * 12), 160, 0.18); }
+}
+
+function addNote(pi, c, t, p, l) {
+    putNote(pi, c, t, p, l);
+    patCache["" + pi] = null;
+    dirty = true;
+}
+
+function rackCell(x, y) {
+    let c = fl((y - RY) / RROW);
+    let t = fl((x - RX) / 18);
+    if c < 0 || c >= channels.length || t < 0 || t >= STEPS || x < RX { return null; }
+    return { c: c, t: t };
+}
+function rollCell(x, y) {
+    let r = fl((y - GY) / RH);
+    let t = fl((x - GX) / CW);
+    if r < 0 || r >= VROWS || t < 0 || t >= STEPS || x < GX { return null; }
+    return { t: t, p: pitchAtRow(r) };
+}
+
+function act(id, btnName, mx, my) {
+    if id == "play" { if playing || rendering != null { stopPlay(); } else { startPlay(); } }
+    else if id == "mode" { songMode = !songMode; }
+    else if id == "bpm-" { if !playing { bpm = Std.Math.max(60, bpm - 5); invalidateAll(); } else { say("Stop playback to change the tempo."); } }
+    else if id == "bpm+" { if !playing { bpm = Std.Math.min(200, bpm + 5); invalidateAll(); } else { say("Stop playback to change the tempo."); } }
+    else if id.startsWith("pat:") { curPat = Std.int(id.substring(4)); if !songMode || !playing { } }
+    else if id == "echo" { echoOn = !echoOn; invalidateAll(); }
+    else if id == "rec" { rec = !rec; }
+    else if id == "save" { saveSong(); }
+    else if id == "load" { loadSong(); }
+    else if id == "export" { startExport(); }
+    else if id.startsWith("ch:") { selCh = Std.int(id.substring(3)); focusRoll(); }
+    else if id.startsWith("mute:") { let c = Std.int(id.substring(5)); channels[c].mute = !channels[c].mute; invalidateAll(); }
+    else if id.startsWith("solo:") { let c = Std.int(id.substring(5)); channels[c].solo = !channels[c].solo; invalidateAll(); }
+    else if id.startsWith("wave:") { channels[selCh].wave = id.substring(5); invalidateAll(); }
+    else if id == "oct-" { channels[selCh].oct = Std.Math.max(-3, channels[selCh].oct - 1); invalidateAll(); }
+    else if id == "oct+" { channels[selCh].oct = Std.Math.min(3, channels[selCh].oct + 1); invalidateAll(); }
+    else if id == "preset" { randomizeChannel(channels[selCh]); invalidateAll(); }
+    else if id.startsWith("slot:") {
+        let i = Std.int(id.substring(5));
+        if btnName == "right" { if i < song.length { song = removeAt(song, i); } }
+        else if i < song.length { song[i] = curPat; }
+        else if i == song.length { song.push(curPat); }
+    }
+    dirty = true;
+}
+
+function randomizeChannel(ch) {
+    if ch.kind == "drum" { return; }
+    let waves = ["sine", "square", "saw", "tri", "pulse"];
+    ch.wave = waves[Std.int(S.ticks()) % 5];
+    ch.a = [0.002, 0.01, 0.05, 0.2][Std.int(S.ticks() / 7) % 4];
+    ch.d = 0.05 + (Std.int(S.ticks() / 3) % 10) / 12;
+    ch.s = (Std.int(S.ticks() / 11) % 10) / 10;
+    ch.r = 0.05 + (Std.int(S.ticks() / 13) % 10) / 12;
+    ch.cut = 0.25 + (Std.int(S.ticks() / 17) % 8) / 10;
+    ch.det = (Std.int(S.ticks() / 19) % 3) * 0.004;
+}
+
+function onClick(x, y, button) {
+    if rendering != null || exporting != null { return; }
+    let h = hitTest(x, y);
+    if h != null {
+        if h.id.startsWith("sl:") { dragSlider = h.id.substring(3); setSlider(h, x); return; }
+        act(h.id, button, x, y);
+        return;
+    }
+    let rc = rackCell(x, y);
+    if rc != null && y < 312 {
+        selCh = rc.c;
+        focusRoll();
+        let idx = findNote(curPat, rc.c, rc.t, null);
+        if idx >= 0 { patterns[curPat].ch[rc.c] = removeAt(patterns[curPat].ch[rc.c], idx); dragMode = "erase"; }
+        else { addNote(curPat, rc.c, rc.t, channels[rc.c].root, 1); dragMode = "add"; if !headless { playNotePreview(channels[rc.c].root); } }
+        dragTarget = "rack";
+        dragCell = rc.c + ":" + rc.t;
+        touch();
+        return;
+    }
+    let cell = rollCell(x, y);
+    if cell != null {
+        let idx = coveringNote(curPat, selCh, cell.t, cell.p);
+        if idx >= 0 { patterns[curPat].ch[selCh] = removeAt(patterns[curPat].ch[selCh], idx); }
+        else if button != "right" {
+            addNote(curPat, selCh, cell.t, cell.p, brushLen);
+            if !headless { playNotePreview(cell.p); }
+            channels[selCh].root = cell.p;
+        }
+        touch();
+    }
+}
+
+function setSlider(h, x) {
+    let f = clamp((x - h.x0) / 150, 0, 1);
+    let key = h.id.substring(3);
+    channels[selCh][key] = h.lo + (h.hi - h.lo) * f;
+    invalidateAll();
+    dirty = true;
+}
+
+function onKey(k, shift) {
+    dirty = true;
+    if k == "Space" { act("play", "left", 0, 0); return; }
+    if k == "Tab" { songMode = !songMode; return; }
+    if k == "[" { curPat = (curPat + NPAT - 1) % NPAT; return; }
+    if k == "]" { curPat = (curPat + 1) % NPAT; return; }
+    if k == "-" { act("bpm-", "left", 0, 0); return; }
+    if k == "=" { act("bpm+", "left", 0, 0); return; }
+    if k == "1" { brushLen = 1; return; }
+    if k == "2" { brushLen = 2; return; }
+    if k == "3" { brushLen = 4; return; }
+    if k == "4" { brushLen = 8; return; }
+    if k == "Up" { selCh = (selCh + channels.length - 1) % channels.length; focusRoll(); return; }
+    if k == "Down" { selCh = (selCh + 1) % channels.length; focusRoll(); return; }
+    if k == "PageUp" { rollTop = Std.Math.min(108, rollTop + 6); return; }
+    if k == "PageDown" { rollTop = Std.Math.max(30, rollTop - 6); return; }
+    if k == "z" { pianoOct = Std.Math.max(-3, pianoOct - 1); say("Piano octave " + pianoOct); return; }
+    if k == "x" { pianoOct = Std.Math.min(3, pianoOct + 1); say("Piano octave " + pianoOct); return; }
+    if k == "r" { rec = !rec; return; }
+    if k == "m" { channels[selCh].mute = !channels[selCh].mute; invalidateAll(); return; }
+    let m = pianoKeyMidi(k);
+    if m >= 0 {
+        if !headless { playNotePreview(m); }
+        if rec && playing && playStep >= 0 {
+            let t = playStep;
+            if findNote(playPat, selCh, t, m) < 0 { addNote(playPat, selCh, t, m, 1); }
+        }
+    }
+}
+
+function scriptStep() {
+    if scriptWait > 0 { scriptWait--; return; }
+    if scriptQ.length == 0 { return; }
+    let k = scriptQ.shift();
+    if k.startsWith("wait:") { scriptWait = Std.int(k.substring(5)); return; }
+    if k.startsWith("click:") {
+        let parts = k.split(":");
+        onClick(Std.int(parts[1]), Std.int(parts[2]), parts.length > 3 ? parts[3] : "left");
+        return;
+    }
+    onKey(k, false);
+}
+
+// ---------------------------------------------------------------------------
+//  Main loop
+// ---------------------------------------------------------------------------
+win.run((dt, events) => {
+    frameNo++;
+    for let e of events {
+        if e.type == "quit" { return false; }
+        if e.type == "key" && e.down { onKey(e.key, e.shift == true); }
+        if e.type == "click" {
+            if e.down { onClick(e.x, e.y, e.button); dirty = true; }
+            else { dragMode = ""; dragTarget = ""; dragSlider = ""; }
+        }
+        if e.type == "wheel" {
+            let dy = e.dy != null ? e.dy : (e.y != null ? e.y : 0);
+            if dy > 0 { rollTop = Std.Math.min(108, rollTop + 2); }
+            if dy < 0 { rollTop = Std.Math.max(30, rollTop - 2); }
+            dirty = true;
+        }
+    }
+    if scriptQ.length > 0 || scriptWait > 0 { scriptStep(); }
+    let m = win.mouse();
+    if m.left {
+        if dragTarget == "rack" {
+            let rc = rackCell(m.x, m.y);
+            if rc != null && rc.c + ":" + rc.t != dragCell {
+                dragCell = rc.c + ":" + rc.t;
+                let idx = findNote(curPat, rc.c, rc.t, null);
+                if dragMode == "add" && idx < 0 { addNote(curPat, rc.c, rc.t, channels[rc.c].root, 1); touch(); }
+                if dragMode == "erase" && idx >= 0 { patterns[curPat].ch[rc.c] = removeAt(patterns[curPat].ch[rc.c], idx); touch(); }
+            }
+        }
+        if dragSlider != "" {
+            for let h of hits { if h.id == "sl:" + dragSlider { setSlider(h, m.x); } }
+        }
+    } else { dragMode = ""; dragTarget = ""; dragSlider = ""; }
+    if statusT > 0 { statusT -= dt; if statusT <= 0 { dirty = true; } }
+    if rendering != null { stepRender(); }
+    if exporting != null { stepExport(); }
+    if playing { pumpAudio(); updatePlayhead(); }
+    if dirty || frameNo < 3 {
+        render();
+        dirty = false;
+    }
+    if maxFrames > 0 && frameNo >= maxFrames {
+        if shot != null { render(); win.screenshot(shot); }
+        return false;
+    }
+    return true;
+}, { fps: 60 });
+

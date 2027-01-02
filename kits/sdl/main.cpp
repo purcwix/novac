@@ -203,6 +203,8 @@ namespace
         return n;
     }
 
+    bool g_drops = false;
+
     Val eventToNova(const SDL_Event &e, Win *w)
     {
         Val o = nova_obj();
@@ -242,6 +244,29 @@ namespace
             break;
         }
         case SDL_MOUSEWHEEL: set("type", nova_str("wheel")); set("dx", nova_num(e.wheel.x)); set("dy", nova_num(e.wheel.y)); break;
+        case SDL_DROPFILE:
+        case SDL_DROPTEXT:
+            if (!g_drops) { SDL_free(e.drop.file); return Val(nullptr); } // opt-in, so old scripts see no new events
+            set("type", nova_str("drop")); set(e.type == SDL_DROPFILE ? "path" : "text", nova_str(e.drop.file ? e.drop.file : ""));
+            SDL_free(e.drop.file);
+            break;
+        case SDL_CONTROLLERDEVICEADDED: set("type", nova_str("padAdded")); set("index", nova_num(e.cdevice.which)); break;
+        case SDL_CONTROLLERDEVICEREMOVED: set("type", nova_str("padRemoved")); set("id", nova_num(e.cdevice.which)); break;
+        case SDL_CONTROLLERBUTTONDOWN:
+        case SDL_CONTROLLERBUTTONUP:
+        {
+            const char *n = SDL_GameControllerGetStringForButton((SDL_GameControllerButton)e.cbutton.button);
+            set("type", nova_str("padButton")); set("id", nova_num(e.cbutton.which)); set("button", nova_str(n ? n : "?"));
+            set("down", nova_bool(e.type == SDL_CONTROLLERBUTTONDOWN));
+            break;
+        }
+        case SDL_CONTROLLERAXISMOTION:
+        {
+            const char *n = SDL_GameControllerGetStringForAxis((SDL_GameControllerAxis)e.caxis.axis);
+            set("type", nova_str("padAxis")); set("id", nova_num(e.caxis.which)); set("axis", nova_str(n ? n : "?"));
+            set("value", nova_num(std::max(-1.0, e.caxis.value / 32767.0)));
+            break;
+        }
         default: return Val(nullptr);
         }
         (void)w;
@@ -342,6 +367,9 @@ namespace
         }
         return px;
     }
+
+    Val makeTexture(const std::shared_ptr<Win> &w, SDL_Texture *t, int tw, int th);
+#include "extras.inc"
 
     // ── the Window object ───────────────────────────────────────────────────
     Val makeWindow(const std::shared_ptr<Win> &w)
@@ -473,8 +501,8 @@ namespace
           {
             w->need();
             std::string path = a.empty() ? "" : a[0].asString();
-            SDL_Surface *s = SDL_LoadBMP(path.c_str());
-            if (!s) throwNova("loadImage: cannot load '" + path + "' (BMP files only): " + SDL_GetError());
+            SDL_Surface *s = loadSurface(path);
+            if (!s) throwNova("loadImage: cannot load '" + path + "' (BMP, or PNG/JPEG with SDL2_image): " + SDL_GetError());
             SDL_Texture *t = SDL_CreateTextureFromSurface(w->ren, s);
             int sw = s->w, sh = s->h;
             SDL_FreeSurface(s);
@@ -590,7 +618,7 @@ namespace
                 double dt = (frameStart - last) / 1000.0;
                 last = frameStart;
                 Val r = g_exe->callFunction(fn, ValVec{nova_num(dt), nova_arr(std::move(evs))}, g_exe->globalScope);
-                if (w->ren) SDL_RenderPresent(w->ren);
+                if (w->ren) { if (SDL_GetRenderTarget(w->ren)) SDL_SetRenderTarget(w->ren, nullptr); SDL_RenderPresent(w->ren); }
                 if (r && r.isBool() && !r.asBool()) break;
                 if (fps > 0)
                 {
@@ -753,6 +781,7 @@ namespace
         M("textInput", [](ValVec a) -> Val { if (!a.empty() && a[0].asBool()) SDL_StartTextInput(); else SDL_StopTextInput(); return nova_null(); });
         M("isOpen", [w](ValVec) -> Val { return nova_bool(w->ren != nullptr && !w->quit); });
         M("close", [w](ValVec) -> Val { w->destroy(); return nova_null(); });
+        windowExtras(obj, w);
         return obj;
     }
 
@@ -883,7 +912,8 @@ namespace
             {
             SDL_version v; SDL_GetVersion(&v);
             return nova_str(std::to_string(v.major) + "." + std::to_string(v.minor) + "." + std::to_string(v.patch)); });
-        def("quit", [](ValVec) -> Val { if (g_audio) { SDL_CloseAudioDevice(g_audio); g_audio = 0; } SDL_Quit(); g_videoInit = false; return nova_null(); });
+        def("quit", [](ValVec) -> Val { if (g_mix) { SDL_CloseAudioDevice(g_mix); g_mix = 0; g_voices.clear(); } if (g_audio) { SDL_CloseAudioDevice(g_audio); g_audio = 0; } SDL_Quit(); g_videoInit = false; return nova_null(); });
+        namespaceExtras(S);
         S->obj->set("kit", nova_str("sdl"));
     }
 } // namespace

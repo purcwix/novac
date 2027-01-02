@@ -85,3 +85,11 @@ Node extras: `N.await(promise)`, `N.run()`, `N.new(Class, ...args)`.
 - `win.logicalSize(w, h)` renders at a fixed size and scales to the window, so `win.fullscreen(true)` and resizable windows just work. `win.isFullscreen()` reports the state.
 
 `examples/kits/sdl_voxel.nv` (novacraft) uses all of these; rebuild the kit with `novac init kits sdl` after updating.
+
+## Std.SDL extras
+
+- Window: `clip(x,y,w,h)` / `clip()`, `createTarget(w,h)`, `setTarget(t)` / `setTarget()`, `position`, `minSize`, `maxSize`,
+  `minimize`, `maximize`, `restore`, `raise`, `opacity`, `icon(path)`, `acceptDrops()` (then `drop` events), `loadFont(path,size)` -> `draw(x,y,text,color?)`, `size(text)`
+- `Std.SDL`: `openURL`, `cursor(name)`, `controllers()`, `joysticks()` (`padButton`, `padAxis`, `padAdded`, `padRemoved` events),
+  `sound(wav)` -> `play({volume,pan,loop})`, `stop()`; `mic(rate)` -> `read()`, `close()`; `glWindow(title,w,h)`
+- PNG/JPEG needs SDL2_image and fonts need SDL2_ttf, installed at run time.
